@@ -83,15 +83,18 @@ when available.
 
 ## Usage
 
-Install as a Pi package (or load `src/index.js` as an extension):
+Install as a Pi package (or load `index.js` as an extension):
 
 ```json
 {
   "pi": {
-    "extensions": ["./src/index.js"]
+    "extensions": ["./index.js"]
   }
 }
 ```
+
+The package-root `index.js` re-exports `src/index.js` so Pi displays the local
+checkout as `workspace-hermes-memory` rather than `src` at startup.
 
 Run tests:
 

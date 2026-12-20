@@ -18,13 +18,14 @@
     "./store/content-scanner": "./src/store/content-scanner.js"
   },
   "files": [
+    "index.js",
     "src",
     "README.md",
     "LICENSE"
   ],
   "pi": {
     "extensions": [
-      "./src/index.js"
+      "./index.js"
     ]
   },
   "scripts": {
