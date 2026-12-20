@@ -1,7 +1,7 @@
 {
   "name": "workspace-hermes-memory",
   "version": "0.1.0",
-  "description": "Standalone reimplementation of pi-hermes-memory with zero runtime dependencies and a workspace-root SQLite database.",
+  "description": "Zero-dependency workspace knowledge base extension for Pi: workspace memory, session search, standing instructions, and SQLite FTS5 search.",
   "type": "module",
   "main": "src/index.js",
   "exports": {
@@ -14,27 +14,33 @@
     "./store/session-indexer": "./src/store/session-indexer.js",
     "./store/session-search": "./src/store/session-search.js",
     "./store/session-parser": "./src/store/session-parser.js",
-    "./store/skill-store": "./src/store/skill-store.js",
     "./store/standing-instructions": "./src/store/standing-instructions.js",
     "./store/content-scanner": "./src/store/content-scanner.js"
   },
-  "files": ["src", "README.md", "LICENSE"],
+  "files": [
+    "src",
+    "README.md",
+    "LICENSE"
+  ],
   "pi": {
-    "extensions": ["./src/index.js"]
+    "extensions": [
+      "./src/index.js"
+    ]
   },
   "scripts": {
     "test": "node --test tests/*.test.js",
-    "check": "node --check src/index.js && node --test tests/*.test.js"
+    "check": "find src tests -name '*.js' -print0 | xargs -0 -n1 node --check && node --test tests/*.test.js"
   },
   "keywords": [
     "pi-package",
     "pi-extension",
+    "knowledge-base",
+    "workspace-memory",
     "memory",
     "persistent-memory",
     "session-search",
     "sqlite",
-    "fts5",
-    "skills"
+    "fts5"
   ],
   "license": "MIT",
   "engines": {
@@ -46,7 +52,11 @@
     "@earendil-works/pi-ai": ">=0.80.6"
   },
   "peerDependenciesMeta": {
-    "@earendil-works/pi-coding-agent": { "optional": true },
-    "@earendil-works/pi-ai": { "optional": true }
+    "@earendil-works/pi-coding-agent": {
+      "optional": true
+    },
+    "@earendil-works/pi-ai": {
+      "optional": true
+    }
   }
 }

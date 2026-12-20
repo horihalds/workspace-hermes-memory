@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { loadConfig } from "../src/config.js";
+import { defaultConfigPath, legacyConfigPath, loadConfig } from "../src/config.js";
 import { resolveDatabasePath, resolveWorkspaceMemoryDir, resolveWorkspaceRoot } from "../src/paths.js";
 import { DatabaseManager } from "../src/store/db.js";
 
@@ -42,17 +42,50 @@ describe("config loading", () => {
     fs.rmSync(dir, { recursive: true, force: true });
   });
 
-  it("normalizes memoryDir and projectsMemoryDir under agentRoot", () => {
+
+  it("uses memory/config.json and falls back to legacy hermes-memory-config.json", () => {
     const dir = tmp("whm-config-");
-    const agentRoot = path.join(dir, "agent");
+    const ws = path.join(dir, "repo");
+    fs.mkdirSync(path.join(ws, ".git"), { recursive: true });
+    fs.mkdirSync(path.join(ws, "memory"), { recursive: true });
+    assert.equal(defaultConfigPath(ws), path.join(ws, "memory", "config.json"));
+    assert.equal(legacyConfigPath(ws), path.join(ws, "memory", "hermes-memory-config.json"));
+    fs.writeFileSync(legacyConfigPath(ws), JSON.stringify({ memoryCharLimit: 1234 }));
+    assert.equal(loadConfig(defaultConfigPath(ws)).memoryCharLimit, 1234);
+    fs.writeFileSync(defaultConfigPath(ws), JSON.stringify({ memoryCharLimit: 4321 }));
+    assert.equal(loadConfig(defaultConfigPath(ws)).memoryCharLimit, 4321);
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+
+
+  it("does not fall back to legacy config when config.json exists but is malformed", () => {
+    const dir = tmp("whm-config-");
+    const ws = path.join(dir, "repo");
+    fs.mkdirSync(path.join(ws, ".git"), { recursive: true });
+    fs.mkdirSync(path.join(ws, "memory"), { recursive: true });
+    fs.writeFileSync(legacyConfigPath(ws), JSON.stringify({ memoryCharLimit: 1234 }));
+    fs.writeFileSync(defaultConfigPath(ws), "{not json");
+    const cfg = loadConfig(defaultConfigPath(ws));
+    assert.equal(cfg.memoryCharLimit, 5000);
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+
+  it("ignores removed project and skill configuration keys", () => {
+    const dir = tmp("whm-config-");
     const file = path.join(dir, "config.json");
     fs.writeFileSync(file, JSON.stringify({
       memoryDir: "custom-memory",
       projectsMemoryDir: "projects",
+      projectCharLimit: 900,
+      projectSkillsLocation: "repo",
+      skillsEnabled: true,
     }));
-    const cfg = loadConfig(file, agentRoot);
-    assert.equal(cfg.memoryDir, path.join(agentRoot, "custom-memory"));
-    assert.equal(cfg.projectsMemoryDir, "projects");
+    const cfg = loadConfig(file);
+    assert.equal(cfg.memoryDir, undefined);
+    assert.equal(cfg.projectsMemoryDir, undefined);
+    assert.equal(cfg.projectCharLimit, undefined);
+    assert.equal(cfg.projectSkillsLocation, undefined);
+    assert.equal(cfg.skillsEnabled, undefined);
     fs.rmSync(dir, { recursive: true, force: true });
   });
 });

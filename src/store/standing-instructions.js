@@ -38,7 +38,7 @@ export class StandingInstructions {
 
   async load() {
     const candidates = this.legacyFilePath
-      ? [this.filePath, this.legacyFilePath, this.filePath]
+      ? [this.filePath, this.legacyFilePath]
       : [this.filePath];
     for (const candidate of candidates) {
       try {

@@ -17,7 +17,7 @@ export function getMessageText(msg, maxLength = 500) {
   return null;
 }
 
-export function projectUserMessage(message, types = []) {
+export function asUserMessage(message, types = []) {
   if (!message || typeof message !== "object") return undefined;
   if (message.role === "user") return message;
   if (message.role !== "custom" || !types.includes(message.customType)) return undefined;

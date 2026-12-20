@@ -15,7 +15,6 @@ function escapeLikePattern(text) {
 function mapRows(rows) {
   return rows.map((row) => ({
     sessionId: row.session_id,
-    project: row.project,
     role: row.role,
     content: row.content,
     timestamp: row.timestamp,
@@ -26,7 +25,7 @@ function mapRows(rows) {
 export function searchSessions(dbManager, query, options = {}) {
   if (query.trim().length === 0) return [];
   const db = dbManager.getDb();
-  const { limit = 10, project, role, since } = options;
+  const { limit = 10, role, since } = options;
   let ftsParseError = false;
 
   const executeSearch = (match) => {
@@ -40,11 +39,10 @@ export function searchSessions(dbManager, query, options = {}) {
       conditions.push(`(${match.terms.map(() => "m.content LIKE ? ESCAPE '\\'").join(" OR ")})`);
       for (const term of match.terms) params.push(`%${escapeLikePattern(term)}%`);
     }
-    if (project) { conditions.push("s.project = ?"); params.push(project); }
     if (role) { conditions.push("m.role = ?"); params.push(role); }
     if (since) { conditions.push("m.timestamp >= ?"); params.push(since); }
     const sql = `
-      SELECT m.session_id, s.project, m.role, m.content, m.timestamp, m.content as snippet
+      SELECT m.session_id, m.role, m.content, m.timestamp, m.content as snippet
       FROM messages m JOIN sessions s ON s.id = m.session_id
       WHERE ${conditions.join(" AND ")}
       ORDER BY m.timestamp DESC

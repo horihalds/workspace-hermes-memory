@@ -24,6 +24,20 @@ function createMockPi() {
 }
 
 describe("extension lifecycle", () => {
+
+  it("exposes only the documented public API from src/index.js", async () => {
+    const mod = await import(`../src/index.js?exports=${Date.now()}`);
+    assert.deepEqual(Object.keys(mod).sort(), [
+      "DatabaseManager",
+      "MemoryStore",
+      "default",
+      "loadConfig",
+      "resolveDatabasePath",
+      "resolveWorkspaceMemoryDir",
+      "resolveWorkspaceRoot",
+    ]);
+  });
+
   it("registers tools/commands and stores the database in the workspace memory subdir", async () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "whm-ext-"));
     const ws = path.join(dir, "workspace");
@@ -50,18 +64,22 @@ describe("extension lifecycle", () => {
       modelRegistry: { getAll: () => [] },
     };
     await emit("session_start", {}, ctx);
-    for (const name of ["memory_add", "memory_replace", "memory_remove", "memory_search", "session_search", "skill_manage"]) {
+    for (const name of ["memory_add", "memory_replace", "memory_remove", "memory_search", "session_search"]) {
       assert.ok(tools.has(name), `missing tool ${name}`);
     }
+    assert.equal(tools.has("skill_manage"), false, "skills should be stripped out");
     for (const name of ["memory-insights", "memory-consolidate", "memory-pin", "memory-index-sessions", "memory-sync-markdown"]) {
       assert.ok(commands.has(name), `missing command ${name}`);
     }
+    assert.equal(commands.has("memory-skills"), false, "skills command should be stripped out");
+    assert.equal(commands.has("memory-switch-project"), false, "cross-project command should be stripped out");
 
     const added = await tools.get("memory_add").execute("id1", { target: "memory", content: "workspace root database rule" }, undefined, undefined, ctx);
     assert.match(added.content[0].text, /"success":true/);
     assert.equal(fs.existsSync(path.join(ws, "memory", "memory.sqlite")), true);
     assert.equal(fs.existsSync(path.join(ws, "memory", "MEMORY.md")), true);
-    assert.equal(fs.existsSync(path.join(ws, "memory", "skills")), true);
+    assert.equal(fs.existsSync(path.join(ws, "memory", "skills")), false);
+    assert.equal(fs.existsSync(path.join(ws, "memory", "projects-memory")), false);
     assert.equal(fs.existsSync(path.join(agent, "sessions.db")), false);
     assert.deepEqual(fs.readdirSync(agent), [], "extension must not write memory files under the Pi agent root");
 

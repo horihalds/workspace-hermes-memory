@@ -1,6 +1,8 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { getMessageText, userMessageFromEntry } from "../types.js";
+import { isPathInside } from "../paths.js";
+import { sessionDirMatchesWorkspace } from "./session-parser.js";
 
 const DEFAULT_LIMIT = 50;
 const MAX_LIMIT = 100;
@@ -97,14 +99,16 @@ function parseMarkdownRequest(markdown) {
   };
 }
 
-function findJsonlFiles(dir) {
+function findJsonlFiles(dir, workspaceRoot = null) {
   const files = [];
   let entries;
   try { entries = fs.readdirSync(dir, { withFileTypes: true }); } catch { return files; }
   for (const entry of entries) {
     const fullPath = path.join(dir, entry.name);
-    if (entry.isDirectory()) files.push(...findJsonlFiles(fullPath));
-    else if (entry.isFile() && entry.name.endsWith(".jsonl")) files.push(fullPath);
+    if (entry.isDirectory()) {
+      if (!sessionDirMatchesWorkspace(entry.name, workspaceRoot)) continue;
+      files.push(...findJsonlFiles(fullPath, null));
+    } else if (entry.isFile() && entry.name.endsWith(".jsonl")) files.push(fullPath);
   }
   return files;
 }
@@ -140,7 +144,7 @@ export function searchSessionAnchors(markdown, options = {}) {
   if (!options.sessionsDir) return { success: false, ranges: [], message: "sessionsDir is required" };
   if (!fs.existsSync(options.sessionsDir)) return { success: false, ranges: [], message: `sessionsDir does not exist: ${options.sessionsDir}` };
 
-  const files = findJsonlFiles(options.sessionsDir).sort();
+  const files = findJsonlFiles(options.sessionsDir, options.workspaceRoot ?? null).sort();
   const maxFiles = options.maxFiles ?? DEFAULT_MAX_FILES;
   const maxLines = options.maxLines ?? DEFAULT_MAX_LINES;
   if (files.length > maxFiles) {
@@ -151,7 +155,7 @@ export function searchSessionAnchors(markdown, options = {}) {
   const ranges = [];
   let scanned = 0;
 
-  for (const file of files) {
+  files: for (const file of files) {
     if (ranges.length >= request.limit * 4) break;
     let text;
     try { text = fs.readFileSync(file, "utf-8"); } catch { continue; }
@@ -192,6 +196,10 @@ export function searchSessionAnchors(markdown, options = {}) {
       else if (eventSessionId) sessionId = eventSessionId;
       const cwd = getField(event, "cwd") ?? currentCwd;
       if (cwd) currentCwd = cwd;
+      if (options.workspaceRoot && cwd && !isPathInside(cwd, options.workspaceRoot)) {
+        if (event?.type === "session") continue files;
+        continue;
+      }
       if (request.cwd && cwd !== request.cwd) continue;
 
       const timestamp = getField(event, "timestamp");
@@ -237,8 +245,11 @@ export function searchSessionAnchors(markdown, options = {}) {
   }
 
   const sorted = ranges.sort((a, b) => {
-    if (request.hasTextConstraint && a.reason !== b.reason) return 0;
-    return (a.startTime ?? "").localeCompare(b.startTime ?? "");
+    const byTime = (a.startTime ?? "").localeCompare(b.startTime ?? "");
+    if (byTime !== 0) return byTime;
+    const byPath = a.path.localeCompare(b.path);
+    if (byPath !== 0) return byPath;
+    return a.startLine - b.startLine;
   });
   const limited = sorted.slice(0, request.limit).map(({ text: _text, ...range }) => range);
   return {

@@ -6,38 +6,19 @@ import {
   removeExactSyncedMemories,
 } from "../store/sqlite-memory-store.js";
 
-function resolveRef(ref) {
-  return typeof ref === "function" ? ref() : ref;
-}
-
-function resolveName(ref) {
-  const value = resolveRef(ref);
-  return value?.trim() || null;
-}
-
-function sqliteTargetFor(rawTarget) {
-  return rawTarget === "project" ? "memory" : rawTarget;
-}
-
-function sqliteProjectFor(rawTarget, projectName) {
-  if (rawTarget === "project") return projectName?.trim() || null;
-  return null;
-}
-
-function matchingMutationTargets(oldText, store, projectStore) {
+function matchingMutationTargets(oldText, store) {
   const lookup = normalizeMemoryLookupText(oldText);
   if (!lookup) return [];
   const targets = [];
   if (store.getMemoryEntries().some((entry) => entry.includes(lookup))) targets.push("memory");
   if (store.getUserEntries().some((entry) => entry.includes(lookup))) targets.push("user");
   if (store.getAllFailureEntries().some((entry) => entry.includes(lookup))) targets.push("failure");
-  if (projectStore?.getMemoryEntries().some((entry) => entry.includes(lookup))) targets.push("project");
   return targets;
 }
 
-function addWrongTargetHint(result, rawTarget, oldText, store, projectStore) {
+function addWrongTargetHint(result, rawTarget, oldText, store) {
   if (result.success || !result.error?.startsWith("No entry matched")) return result;
-  const alternatives = matchingMutationTargets(oldText, store, projectStore).filter((target) => target !== rawTarget);
+  const alternatives = matchingMutationTargets(oldText, store).filter((target) => target !== rawTarget);
   if (alternatives.length === 0) return result;
   const quoted = alternatives.map((target) => `"${target}"`).join(", ");
   const noun = alternatives.length === 1 ? "target" : "targets";
@@ -48,22 +29,15 @@ function addWrongTargetHint(result, rawTarget, oldText, store, projectStore) {
   };
 }
 
-function attachObserver(candidate, isProjectStore, dbManager, projectNameRef) {
-  if (!candidate || candidate.mutationObserver) return;
-  candidate.setMutationObserver((target, entries) => {
+function attachObserver(store, dbManager) {
+  if (!store || store.mutationObserver) return;
+  store.setMutationObserver((target, entries) => {
     if (!dbManager) return undefined;
     try {
-      const rawTarget = isProjectStore && target === "memory" ? "project" : target;
-      if (rawTarget === "failure") {
+      if (target === "failure") {
         reconcileMarkdownFailureScopes(dbManager, entries, { force: false });
       } else {
-        reconcileMarkdownMemoryScope(
-          dbManager,
-          entries,
-          sqliteTargetFor(rawTarget),
-          sqliteProjectFor(rawTarget, resolveName(projectNameRef)),
-          { force: false },
-        );
+        reconcileMarkdownMemoryScope(dbManager, entries, target, { force: false });
       }
       return undefined;
     } catch (error) {
@@ -91,10 +65,8 @@ function formatResult(result) {
   return JSON.stringify(result);
 }
 
-export function registerMemoryTool(pi, store, projectStoreRef, dbManager = null, projectNameRef = null, bindProjectFromCwd = null) {
-  const attachForProject = (candidate) => attachObserver(candidate, true, dbManager, projectNameRef);
-  attachObserver(store, false, dbManager, projectNameRef);
-  attachForProject(resolveRef(projectStoreRef));
+export function registerMemoryTool(pi, store, dbManager = null, bindWorkspace = null) {
+  attachObserver(store, dbManager);
 
   if (typeof pi.on === "function") {
     pi.on("tool_result", (event) => {
@@ -106,34 +78,22 @@ export function registerMemoryTool(pi, store, projectStoreRef, dbManager = null,
 
   const executeAction = async (action, params, signal) => {
     const rawTarget = params.target;
-    const activeProjectStore = resolveRef(projectStoreRef);
-    const activeProjectName = resolveName(projectNameRef);
-    if (rawTarget === "project" && !activeProjectStore) {
-      const error = "Project memory is not available (no project detected).";
-      return { content: [{ type: "text", text: JSON.stringify({ success: false, error }) }], details: { success: false, error } };
-    }
-    const activeStore = rawTarget === "project" ? activeProjectStore : store;
-    attachObserver(activeStore, rawTarget === "project", dbManager, projectNameRef);
-    const target = sqliteTargetFor(rawTarget);
+    const target = rawTarget;
     let result;
     switch (action) {
       case "add": {
         if (!params.content) throw new Error("Content is required for 'add' action.");
-        if (rawTarget === "failure") {
-          result = await activeStore.addFailure(params.content, {
+        if (target === "failure") {
+          result = await store.addFailure(params.content, {
             category: params.category ?? "failure",
             failureReason: params.failure_reason,
-            project: activeProjectName ?? undefined,
           });
         } else {
-          result = await activeStore.add(target, params.content, signal);
+          result = await store.add(target, params.content, signal);
           if (result.success && result.evicted_entries?.length && dbManager) {
             for (const entry of result.evicted_entries) {
               try {
-                removeExactSyncedMemories(dbManager, entry, {
-                  target,
-                  project: sqliteProjectFor(rawTarget, activeProjectName),
-                });
+                removeExactSyncedMemories(dbManager, entry, { target });
               } catch { /* best effort */ }
             }
           }
@@ -143,19 +103,18 @@ export function registerMemoryTool(pi, store, projectStoreRef, dbManager = null,
       case "replace":
         if (!params.old_text) throw new Error("old_text is required for 'replace' action.");
         if (!params.content) throw new Error("content is required for 'replace' action.");
-        result = await activeStore.replace(target, params.old_text, params.content, signal);
+        result = await store.replace(target, params.old_text, params.content, signal);
         break;
       case "remove":
         if (!params.old_text) throw new Error("old_text is required for 'remove' action.");
-        result = await activeStore.remove(target, params.old_text, signal);
+        result = await store.remove(target, params.old_text, signal);
         break;
       default:
         throw new Error(`Unknown memory action '${action}'.`);
     }
     if (action !== "add" && params.old_text) {
-      result = addWrongTargetHint(result, rawTarget, params.old_text, store, activeProjectStore);
+      result = addWrongTargetHint(result, rawTarget, params.old_text, store);
     }
-    if (result.success && result.target === "memory" && rawTarget === "project") result = { ...result, target: "project" };
     return {
       content: [{ type: "text", text: formatResult(result) }],
       details: result,
@@ -164,8 +123,8 @@ export function registerMemoryTool(pi, store, projectStoreRef, dbManager = null,
 
   const targetSchema = {
     type: "string",
-    enum: ["memory", "user", "project", "failure"],
-    description: "Memory scope. Use failure for failures, corrections, insights, and tool quirks.",
+    enum: ["memory", "user", "failure"],
+    description: "Memory scope: workspace notes, user profile, or categorized failures/lessons.",
   };
   const categorySchema = {
     type: "string",
@@ -178,14 +137,14 @@ export function registerMemoryTool(pi, store, projectStoreRef, dbManager = null,
       name,
       label,
       description: `${MEMORY_TOOL_DESCRIPTION}\n\n${description}`,
-      promptSnippet: `${label}: persistent memory that survives across sessions`,
+      promptSnippet: `${label}: persistent workspace memory that survives across sessions`,
       promptGuidelines: [
-        "Use this tool proactively when the user corrects you, shares a preference, or reveals durable environment or project facts.",
+        "Use this tool proactively when the user corrects you, shares a preference, or reveals durable environment or workspace facts.",
         "Do not use memory tools for temporary task state, TODO items, or session progress.",
       ],
       parameters,
       async execute(_toolCallId, params, signal, _onUpdate, ctx) {
-        if (bindProjectFromCwd && ctx?.cwd) await bindProjectFromCwd(ctx.cwd);
+        if (bindWorkspace && ctx?.cwd) await bindWorkspace(ctx.cwd);
         return executeAction(action, params, signal);
       },
     });
@@ -221,5 +180,4 @@ export function registerMemoryTool(pi, store, projectStoreRef, dbManager = null,
       old_text: { type: "string", description: "Substring identifying the entry to remove." },
     },
   });
-  return attachForProject;
 }

@@ -3,8 +3,6 @@ import * as path from "node:path";
 import {
   DEFAULT_MEMORY_CHAR_LIMIT,
   DEFAULT_USER_CHAR_LIMIT,
-  DEFAULT_PROJECT_CHAR_LIMIT,
-  DEFAULT_PROJECTS_MEMORY_DIR,
   DEFAULT_NUDGE_INTERVAL,
   DEFAULT_FLUSH_MIN_TURNS,
   DEFAULT_NUDGE_TOOL_CALLS,
@@ -23,12 +21,11 @@ import {
   DEFAULT_FAILURE_INJECTION_MAX_ENTRIES,
   DEFAULT_SESSION_RETENTION_DAYS,
 } from "./constants.js";
-import { AGENT_ROOT, normalizeConfiguredMemoryDir, normalizeProjectsMemoryDir, resolveWorkspaceMemoryDir } from "./paths.js";
+import { resolveWorkspaceMemoryDir } from "./paths.js";
 
 const MEMORY_OVERFLOW_STRATEGIES = ["auto-consolidate", "reject", "fifo-evict"];
 const SESSION_SEARCH_VARIANTS = ["legacy", "anchors"];
 const REVIEW_TRANSPORTS = ["direct", "subprocess"];
-const PROJECT_SKILLS_LOCATIONS = ["home", "repo"];
 const THINKING_LEVELS = ["off", "minimal", "low", "medium", "high", "xhigh", "max"];
 const PATH_SEPARATOR_RE = /[\\/]/;
 
@@ -59,7 +56,6 @@ const DEFAULT_CONFIG = {
   memoryPolicyStyle: "full",
   memoryCharLimit: DEFAULT_MEMORY_CHAR_LIMIT,
   userCharLimit: DEFAULT_USER_CHAR_LIMIT,
-  projectCharLimit: DEFAULT_PROJECT_CHAR_LIMIT,
   nudgeInterval: DEFAULT_NUDGE_INTERVAL,
   reviewRecentMessages: DEFAULT_REVIEW_RECENT_MESSAGES,
   reviewEnabled: true,
@@ -85,9 +81,6 @@ const DEFAULT_CONFIG = {
   autoConsolidationWarnOnFailure: true,
   nudgeToolCalls: DEFAULT_NUDGE_TOOL_CALLS,
   standingInstructionsEnabled: true,
-  skillsEnabled: true,
-  projectSkillsLocation: "home",
-  projectsMemoryDir: DEFAULT_PROJECTS_MEMORY_DIR,
   sessionSearch: { variant: "legacy" },
   quickCheckOnOpen: true,
   sessionRetentionDays: DEFAULT_SESSION_RETENTION_DAYS,
@@ -95,18 +88,34 @@ const DEFAULT_CONFIG = {
   userMessageCustomTypes: [],
 };
 
+const CONFIG_FILENAME = "config.json";
+const LEGACY_CONFIG_FILENAME = "hermes-memory-config.json";
+
 export function defaultConfigPath(cwd = process.cwd()) {
-  return path.join(resolveWorkspaceMemoryDir(cwd), "hermes-memory-config.json");
+  return path.join(resolveWorkspaceMemoryDir(cwd), CONFIG_FILENAME);
+}
+
+export function legacyConfigPath(cwd = process.cwd()) {
+  return path.join(resolveWorkspaceMemoryDir(cwd), LEGACY_CONFIG_FILENAME);
 }
 
 export const DEFAULT_CONFIG_PATH = defaultConfigPath();
 
-export function loadConfig(configPath = defaultConfigPath(), agentRoot = AGENT_ROOT) {
+function cloneDefaults() {
+  return { ...DEFAULT_CONFIG, sessionSearch: { ...DEFAULT_CONFIG.sessionSearch } };
+}
+
+export function loadConfig(configPath = defaultConfigPath()) {
   try {
-    if (fs.existsSync(configPath)) {
-      const parsed = JSON.parse(fs.readFileSync(configPath, "utf-8"));
-      if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return { ...DEFAULT_CONFIG };
-      const config = { ...DEFAULT_CONFIG };
+    let effectivePath = configPath;
+    if (!fs.existsSync(effectivePath) && path.basename(effectivePath) === CONFIG_FILENAME) {
+      const legacyPath = path.join(path.dirname(effectivePath), LEGACY_CONFIG_FILENAME);
+      if (fs.existsSync(legacyPath)) effectivePath = legacyPath;
+    }
+    if (fs.existsSync(effectivePath)) {
+      const parsed = JSON.parse(fs.readFileSync(effectivePath, "utf-8"));
+      if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return cloneDefaults();
+      const config = cloneDefaults();
       const isNonNegativeNumber = (value) => typeof value === "number" && Number.isFinite(value) && value >= 0;
       const isStringArray = (value) => Array.isArray(value) && value.every((item) => typeof item === "string");
       const oneOf = (value, list) => typeof value === "string" && list.includes(value);
@@ -117,7 +126,6 @@ export function loadConfig(configPath = defaultConfigPath(), agentRoot = AGENT_R
       if (typeof parsed.memoryPolicyCustomText === "string") config.memoryPolicyCustomText = parsed.memoryPolicyCustomText;
       if (typeof parsed.memoryCharLimit === "number") config.memoryCharLimit = parsed.memoryCharLimit;
       if (typeof parsed.userCharLimit === "number") config.userCharLimit = parsed.userCharLimit;
-      if (typeof parsed.projectCharLimit === "number") config.projectCharLimit = parsed.projectCharLimit;
       if (typeof parsed.nudgeInterval === "number") config.nudgeInterval = parsed.nudgeInterval;
       if (isNonNegativeNumber(parsed.reviewRecentMessages)) config.reviewRecentMessages = parsed.reviewRecentMessages;
       if (typeof parsed.reviewEnabled === "boolean") config.reviewEnabled = parsed.reviewEnabled;
@@ -189,21 +197,11 @@ export function loadConfig(configPath = defaultConfigPath(), agentRoot = AGENT_R
         config.sessionRetentionDays = parsed.sessionRetentionDays;
       }
       if (typeof parsed.standingInstructionsEnabled === "boolean") config.standingInstructionsEnabled = parsed.standingInstructionsEnabled;
-      if (typeof parsed.skillsEnabled === "boolean") config.skillsEnabled = parsed.skillsEnabled;
       if (isStringArray(parsed.userMessageCustomTypes)) {
         config.userMessageCustomTypes = [...new Set(parsed.userMessageCustomTypes.map((t) => t.trim()).filter(Boolean))].sort();
       }
-      if (oneOf(parsed.projectSkillsLocation, PROJECT_SKILLS_LOCATIONS)) config.projectSkillsLocation = parsed.projectSkillsLocation;
       if (isStringArray(parsed.sessionIndexExclude)) {
         config.sessionIndexExclude = sanitizeSessionIndexExclude(parsed.sessionIndexExclude);
-      }
-      if (typeof parsed.memoryDir === "string") {
-        const normalized = normalizeConfiguredMemoryDir(parsed.memoryDir, agentRoot);
-        if (normalized) config.memoryDir = normalized;
-      }
-      if (typeof parsed.projectsMemoryDir === "string") {
-        const normalized = normalizeProjectsMemoryDir(parsed.projectsMemoryDir, agentRoot);
-        if (normalized) config.projectsMemoryDir = normalized;
       }
       if (typeof parsed.sessionSearch === "object" && parsed.sessionSearch !== null && oneOf(parsed.sessionSearch.variant, SESSION_SEARCH_VARIANTS)) {
         config.sessionSearch = { variant: parsed.sessionSearch.variant };
@@ -245,5 +243,5 @@ export function loadConfig(configPath = defaultConfigPath(), agentRoot = AGENT_R
   } catch {
     // Fall back to defaults on parse error or access issues.
   }
-  return { ...DEFAULT_CONFIG };
+  return cloneDefaults();
 }

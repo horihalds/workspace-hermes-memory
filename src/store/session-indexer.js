@@ -1,4 +1,6 @@
 import * as fs from "node:fs";
+import * as path from "node:path";
+import { isPathInside } from "../paths.js";
 import { DEFAULT_MAX_MESSAGE_CONTENT_LENGTH } from "../constants.js";
 import {
   classifySessionFile,
@@ -41,11 +43,11 @@ export function indexSession(dbManager, session, metadata) {
   return dbManager.withCorruptionRecovery(() => dbManager.transaction((db) => {
     const existing = db.prepare("SELECT id FROM sessions WHERE id = ?").get(session.id);
     db.prepare(`
-      INSERT INTO sessions (id, project, cwd, started_at, ended_at, message_count)
-      VALUES (?, ?, ?, ?, ?, ?)
-      ON CONFLICT(id) DO UPDATE SET project = excluded.project, cwd = excluded.cwd,
+      INSERT INTO sessions (id, cwd, started_at, ended_at, message_count)
+      VALUES (?, ?, ?, ?, ?)
+      ON CONFLICT(id) DO UPDATE SET cwd = excluded.cwd,
         ended_at = COALESCE(excluded.ended_at, sessions.ended_at)
-    `).run(session.id, session.project, session.cwd, session.startedAt, session.endedAt, session.messages.length);
+    `).run(session.id, session.cwd, session.startedAt, session.endedAt, session.messages.length);
 
     // Replace the session's messages so edits/removals stay consistent.
     db.prepare("DELETE FROM messages WHERE session_id = ?").run(session.id);
@@ -62,10 +64,10 @@ export function indexSession(dbManager, session, metadata) {
     }
     db.prepare(`
       UPDATE sessions
-      SET project = ?, cwd = ?, ended_at = COALESCE(ended_at, ?),
+      SET cwd = ?, ended_at = COALESCE(ended_at, ?),
           message_count = (SELECT COUNT(*) FROM messages WHERE session_id = sessions.id)
       WHERE id = ?
-    `).run(session.project, session.cwd, session.endedAt, session.id);
+    `).run(session.cwd, session.endedAt, session.id);
     if (metadata) upsertSessionFileMetadata(dbManager, metadata.path, session.id, metadata);
     return { sessionId: session.id, messagesIndexed: added, skipped: Boolean(existing) && added === 0 };
   }));
@@ -84,6 +86,10 @@ export function indexSessionFromFile(dbManager, filePath, options = {}) {
     }
     const session = parseSessionFile(filePath, dbManager.userMessageCustomTypes);
     if (!session) return null;
+    const workspaceRoot = options.workspaceRoot ?? dbManager.workspaceRoot;
+    if (workspaceRoot && !isPathInside(session.cwd, workspaceRoot)) {
+      return { sessionId: session.id, messagesIndexed: 0, skipped: true, foreign: true };
+    }
     return indexSession(dbManager, session, { path: filePath, ...metadata });
   } catch (error) {
     if (error?.code === "ENOENT") return null;
@@ -98,12 +104,13 @@ export async function indexSessionFromFileAsync(dbManager, filePath, options = {
 export function indexCurrentSession(dbManager, sessionManager) {
   const session = parseSessionManagerSnapshot(sessionManager, dbManager.userMessageCustomTypes);
   if (!session) return null;
+  if (dbManager.workspaceRoot && !isPathInside(session.cwd, dbManager.workspaceRoot)) return null;
   return dbManager.withCorruptionRecovery(() => dbManager.transaction((db) => {
     db.prepare(`
-      INSERT INTO sessions (id, project, cwd, started_at, ended_at, message_count)
-      VALUES (?, ?, ?, ?, ?, ?)
-      ON CONFLICT(id) DO UPDATE SET project = excluded.project, cwd = excluded.cwd
-    `).run(session.id, session.project, session.cwd, session.startedAt, session.endedAt, session.messages.length);
+      INSERT INTO sessions (id, cwd, started_at, ended_at, message_count)
+      VALUES (?, ?, ?, ?, ?)
+      ON CONFLICT(id) DO UPDATE SET cwd = excluded.cwd
+    `).run(session.id, session.cwd, session.startedAt, session.endedAt, session.messages.length);
     db.prepare("DELETE FROM messages WHERE session_id = ?").run(session.id);
     const insert = db.prepare(`
       INSERT OR IGNORE INTO messages (id, session_id, role, content, timestamp, tool_calls, custom_type)
@@ -165,8 +172,21 @@ export function pruneOldSessions(dbManager, retentionDays) {
   return { sessionsRemoved, messagesRemoved };
 }
 
-export function pruneEphemeralReviewSessions(dbManager) {
-  return 0;
+export function pruneSessionsOutsideWorkspace(dbManager, workspaceRoot = dbManager.workspaceRoot) {
+  if (!workspaceRoot) return { sessionsRemoved: 0, messagesRemoved: 0 };
+  const db = dbManager.getDb();
+  const rows = db.prepare("SELECT id, cwd FROM sessions").all();
+  let sessionsRemoved = 0;
+  let messagesRemoved = 0;
+  for (const row of rows) {
+    if (isPathInside(row.cwd, workspaceRoot)) continue;
+    const msgCount = db.prepare("SELECT COUNT(*) as count FROM messages WHERE session_id = ?").get(row.id)?.count ?? 0;
+    messagesRemoved += Number(msgCount);
+    db.prepare("DELETE FROM messages WHERE session_id = ?").run(row.id);
+    db.prepare("DELETE FROM session_files WHERE session_id = ?").run(row.id);
+    sessionsRemoved += db.prepare("DELETE FROM sessions WHERE id = ?").run(row.id).changes;
+  }
+  return { sessionsRemoved, messagesRemoved };
 }
 
 export function indexAllSessions(dbManager, sessionsDir, options = {}) {
@@ -178,9 +198,10 @@ export function indexAllSessions(dbManager, sessionsDir, options = {}) {
     errors: [],
     expiredSkipped: 0,
     nonSessionSkipped: 0,
+    foreignSkipped: 0,
   };
   if (!fs.existsSync(sessionsDir)) return result;
-  const files = getSessionFiles(sessionsDir, options.projectDir, options.excludeDirs ?? [], false);
+  const files = getSessionFiles(sessionsDir, options.excludeDirs ?? [], false, options.workspaceRoot ?? dbManager.workspaceRoot);
   const cutoff = options.retentionCutoffMs;
   const limit = options.maxFilesToIndex ?? Infinity;
   let processed = 0;
@@ -201,9 +222,13 @@ export function indexAllSessions(dbManager, sessionsDir, options = {}) {
     try {
       const indexed = indexSessionFromFile(dbManager, file, { force: options.force });
       if (indexed) {
-        if (indexed.skipped) result.sessionsSkipped++;
-        else result.sessionsIndexed++;
-        result.messagesIndexed += indexed.messagesIndexed;
+        if (indexed.foreign) {
+          result.foreignSkipped++;
+        } else {
+          if (indexed.skipped) result.sessionsSkipped++;
+          else result.sessionsIndexed++;
+          result.messagesIndexed += indexed.messagesIndexed;
+        }
       }
     } catch (error) {
       result.errors.push(`${file}: ${error instanceof Error ? error.message : String(error)}`);
@@ -217,10 +242,9 @@ export function indexAllSessions(dbManager, sessionsDir, options = {}) {
   return result;
 }
 
-export async function indexAllSessionsAsync(dbManager, sessionsDir, projectDir, retentionCutoff, excludeDirs, options = {}) {
+export async function indexAllSessionsAsync(dbManager, sessionsDir, retentionCutoff, excludeDirs, options = {}) {
   return indexAllSessions(dbManager, sessionsDir, {
     ...options,
-    projectDir,
     retentionCutoffMs: retentionCutoff,
     excludeDirs: excludeDirs ?? [],
   });
@@ -230,10 +254,5 @@ export function getSessionStats(dbManager) {
   const db = dbManager.getDb();
   const totalSessions = Number(db.prepare("SELECT COUNT(*) as count FROM sessions").get()?.count ?? 0);
   const totalMessages = Number(db.prepare("SELECT COUNT(*) as count FROM messages").get()?.count ?? 0);
-  const projects = db.prepare(`
-    SELECT s.project as project, COUNT(DISTINCT s.id) as sessions, COUNT(m.id) as messages
-    FROM sessions s LEFT JOIN messages m ON m.session_id = s.id
-    GROUP BY s.project ORDER BY s.project
-  `).all().map((r) => ({ project: r.project, sessions: Number(r.sessions), messages: Number(r.messages) }));
-  return { totalSessions, totalMessages, projects };
+  return { totalSessions, totalMessages };
 }

@@ -1,6 +1,6 @@
 /**
  * Content scanner — blocks injection/exfiltration in memory writes.
- * Ported from hermes-agent/tools/memory_tool.py (_MEMORY_THREAT_PATTERNS, _INVISIBLE_CHARS, _scan_memory_content).
+ * Adapted from an earlier MIT-licensed memory implementation.
  */
 
 const MEMORY_THREAT_PATTERNS = [
@@ -20,7 +20,7 @@ const MEMORY_THREAT_PATTERNS = [
 /**
  * Secret detection patterns — checks for credentials, API keys, tokens, and
  * environment variable leaks that should never be persisted to memory.
- * Ported from pk-pi-hermes-evolve engine.ts scanForSecrets().
+ * Adapted from an earlier MIT-licensed memory implementation.
  */
 const SECRET_PATTERNS = [
   // API keys

@@ -20,7 +20,7 @@ function setup() {
   const db = new DatabaseManager(ws);
   store.setMutationObserver((target, entries) => {
     if (target === "failure") reconcileMarkdownFailureScopes(db, entries);
-    else reconcileMarkdownMemoryScope(db, entries, target, null);
+    else reconcileMarkdownMemoryScope(db, entries, target);
   });
   return { dir, ws, memoryDir, config, store, db };
 }
@@ -85,21 +85,47 @@ describe("MemoryStore", () => {
     fs.rmSync(dir, { recursive: true, force: true });
   });
 
-  it("stores failure entries with category, reason and project metadata", async () => {
+  it("stores failure entries with category and reason metadata", async () => {
     const { dir, store, db } = setup();
     await store.loadFromDisk();
     const r = await store.addFailure("use pnpm not npm", {
       category: "correction",
       failureReason: "user corrected",
-      project: "web-app",
     });
     assert.equal(r.success, true);
     assert.match(store.getAllFailureEntries()[0], /^\[correction\] use pnpm not npm — Failed: user corrected/);
-    const rows = db.getDb().prepare("SELECT target, category, content, failure_reason, project FROM memories WHERE target='failure'").all();
+    const rows = db.getDb().prepare("SELECT target, category, content, failure_reason FROM memories WHERE target='failure'").all();
     assert.equal(rows.length, 1);
     assert.equal(rows[0].category, "correction");
     assert.equal(rows[0].failure_reason, "user corrected");
-    assert.equal(rows[0].project, "web-app");
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+
+
+  it("keeps legacy-inject snapshots fresh after mutations", async () => {
+    const { dir, store, memoryDir } = setup();
+    store.config.memoryMode = "legacy-inject";
+    await store.loadFromDisk();
+    await store.add("memory", "first workspace fact");
+    assert.match(store.formatForSystemPrompt(), /first workspace fact/);
+    await store.replace("memory", "first workspace fact", "updated workspace fact");
+    const block = store.formatForSystemPrompt();
+    assert.match(block, /updated workspace fact/);
+    assert.doesNotMatch(block, /first workspace fact/);
+    await store.remove("memory", "updated workspace fact");
+    assert.doesNotMatch(store.formatForSystemPrompt(), /workspace fact/);
+    await store.add("user", "prefers concise answers");
+    assert.match(store.formatForSystemPrompt(), /prefers concise answers/);
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+
+  it("falls back to literal search for one- and two-character terms", async () => {
+    const { dir, store, db } = setup();
+    await store.loadFromDisk();
+    await store.add("memory", "CI runs on every pull request");
+    const results = searchMemories(db, "CI", { limit: 10 });
+    assert.equal(results.length, 1);
+    assert.match(results[0].content, /CI runs/);
     fs.rmSync(dir, { recursive: true, force: true });
   });
 

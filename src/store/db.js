@@ -28,6 +28,104 @@ export function isDatabaseCorruptionError(error) {
     || message.includes("malformed database schema");
 }
 
+function tableColumns(db, table) {
+  try { return db.prepare(`PRAGMA table_info(${table})`).all().map((row) => row.name); } catch { return []; }
+}
+
+/**
+ * Drop legacy cross-workspace columns from databases created by older versions.
+ * Existing sessions are preserved; only legacy project-scoped memory rows are
+ * discarded because this extension is strictly workspace-local.
+ */
+function migrateLegacySchema(db) {
+  const sessionsHasLegacy = tableColumns(db, "sessions").includes("project");
+  const memoriesHasLegacy = tableColumns(db, "memories").includes("project");
+  if (!sessionsHasLegacy && !memoriesHasLegacy) return;
+
+  db.exec("PRAGMA foreign_keys = OFF");
+  db.exec("PRAGMA legacy_alter_table = ON");
+  try {
+    if (sessionsHasLegacy) {
+      db.exec("BEGIN IMMEDIATE");
+      try {
+        db.exec(`
+          CREATE TABLE sessions_migrated (
+            id TEXT PRIMARY KEY,
+            cwd TEXT NOT NULL,
+            started_at TEXT NOT NULL,
+            ended_at TEXT,
+            message_count INTEGER DEFAULT 0
+          )
+        `);
+        db.exec(`
+          INSERT INTO sessions_migrated (id, cwd, started_at, ended_at, message_count)
+          SELECT id, cwd, started_at, ended_at, message_count FROM sessions
+        `);
+        db.exec("DROP TABLE sessions");
+        db.exec("ALTER TABLE sessions_migrated RENAME TO sessions");
+        db.exec("CREATE INDEX IF NOT EXISTS idx_sessions_started_at ON sessions(started_at)");
+        db.exec("COMMIT");
+      } catch (error) {
+        try { db.exec("ROLLBACK"); } catch { /* ignore */ }
+        throw error;
+      }
+    }
+    if (memoriesHasLegacy) {
+      db.exec("BEGIN IMMEDIATE");
+      try {
+        db.exec("DROP TRIGGER IF EXISTS memories_ai");
+        db.exec("DROP TRIGGER IF EXISTS memories_ad");
+        db.exec("DROP TRIGGER IF EXISTS memories_au");
+        db.exec("ALTER TABLE memories RENAME TO memories_migrated");
+        db.exec(`
+          CREATE TABLE memories (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            target TEXT NOT NULL CHECK (target IN ('memory', 'user', 'failure')),
+            category TEXT CHECK (category IN ('failure', 'correction', 'insight', 'preference', 'convention', 'tool-quirk')),
+            content TEXT NOT NULL,
+            failure_reason TEXT,
+            tool_state TEXT,
+            corrected_to TEXT,
+            created DATE NOT NULL,
+            last_referenced DATE NOT NULL,
+            hit_count INTEGER NOT NULL DEFAULT 0,
+            last_hit_at DATE
+          )
+        `);
+        db.exec(`
+          INSERT INTO memories (id, target, category, content, failure_reason, tool_state, corrected_to, created, last_referenced, hit_count, last_hit_at)
+          SELECT id, target, category, content, failure_reason, tool_state, corrected_to, created, last_referenced, hit_count, last_hit_at
+          FROM memories_migrated WHERE project IS NULL
+        `);
+        db.exec("DROP TABLE memories_migrated");
+        db.exec(`
+          CREATE TRIGGER IF NOT EXISTS memories_ai AFTER INSERT ON memories BEGIN
+            INSERT INTO memory_fts(rowid, content) VALUES (new.id, new.content);
+          END;
+          CREATE TRIGGER IF NOT EXISTS memories_ad AFTER DELETE ON memories BEGIN
+            INSERT INTO memory_fts(memory_fts, rowid, content) VALUES ('delete', old.id, old.content);
+          END;
+          CREATE TRIGGER IF NOT EXISTS memories_au AFTER UPDATE ON memories BEGIN
+            INSERT INTO memory_fts(memory_fts, rowid, content) VALUES ('delete', old.id, old.content);
+            INSERT INTO memory_fts(rowid, content) VALUES (new.id, new.content);
+          END;
+        `);
+        db.exec("CREATE INDEX IF NOT EXISTS idx_memories_target ON memories(target)");
+        db.exec("CREATE INDEX IF NOT EXISTS idx_memories_category ON memories(category)");
+        db.exec("CREATE INDEX IF NOT EXISTS idx_memories_scope_content ON memories(target, category, content)");
+        db.exec("INSERT INTO memory_fts(memory_fts) VALUES('rebuild')");
+        db.exec("COMMIT");
+      } catch (error) {
+        try { db.exec("ROLLBACK"); } catch { /* ignore */ }
+        throw error;
+      }
+    }
+  } finally {
+    try { db.exec("PRAGMA legacy_alter_table = OFF"); } catch { /* ignore */ }
+    try { db.exec("PRAGMA foreign_keys = ON"); } catch { /* ignore */ }
+  }
+}
+
 /**
  * DatabaseManager owns one SQLite connection for a workspace.
  *
@@ -120,6 +218,7 @@ export class DatabaseManager {
       db.exec("PRAGMA foreign_keys = ON");
       db.exec("PRAGMA busy_timeout = 5000");
       db.exec(SCHEMA_SQL);
+      migrateLegacySchema(db);
       if (this.quickCheckOnOpen) {
         try {
           const row = db.prepare("PRAGMA quick_check").get();

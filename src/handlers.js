@@ -1,5 +1,3 @@
-import * as fs from "node:fs/promises";
-import * as path from "node:path";
 import {
   buildMemoryTargetRoutingGuidance,
   COMBINED_REVIEW_PROMPT,
@@ -22,11 +20,9 @@ import {
   STANDING_MAX_CHARS,
   STANDING_MAX_ENTRIES,
   ENTRY_DELIMITER,
-  MEMORY_FILE,
 } from "./constants.js";
-import { projectUserMessage, getMessageText } from "./types.js";
+import { asUserMessage, getMessageText } from "./types.js";
 import {
-  applyReviewOperations,
   cleanChildStderr,
   formatConversationParts,
   resolveChildPiModel,
@@ -40,17 +36,7 @@ import { resolveMemoryPolicyPrompt } from "./prompt-context.js";
 import { getMemoryUsageSignals } from "./store/sqlite-memory-store.js";
 import { indexAllSessionsAsync, getSessionStats, retentionCutoffMs } from "./store/session-indexer.js";
 import { syncMarkdownMemoriesToSqlite } from "./maintenance.js";
-import { resolveProjectsRoot, resolveSessionsDir, resolveWorkspaceMemoryDir } from "./paths.js";
-import { detectProject } from "./project.js";
-
-function resolveRef(ref) {
-  return typeof ref === "function" ? ref() : ref;
-}
-
-function resolveName(ref) {
-  const value = resolveRef(ref);
-  return value?.trim() || null;
-}
+import { resolveSessionsDir, resolveWorkspaceMemoryDir } from "./paths.js";
 
 function notify(ctx, message, level = "info") {
   try { ctx?.ui?.notify?.(message, level); } catch { /* stale context */ }
@@ -74,12 +60,11 @@ function extractExistingFailures(entries) {
   return selected.join(ENTRY_DELIMITER);
 }
 
-function reviewPromptInput(store, projectStore, projectName, parts, failureEntries = []) {
+function reviewPromptInput(store, parts, failureEntries = []) {
   return {
     parts,
     currentMemory: store.getMemoryEntries().join(ENTRY_DELIMITER),
     currentUser: store.getUserEntries().join(ENTRY_DELIMITER),
-    currentProject: projectStore ? projectStore.getMemoryEntries().join(ENTRY_DELIMITER) : null,
     currentFailures: extractExistingFailures(failureEntries),
   };
 }
@@ -89,7 +74,6 @@ function buildDirectUserPrompt(input) {
     "--- Current Memory ---", input.currentMemory || "(empty)",
     "", "--- Current User Profile ---", input.currentUser || "(empty)",
   ];
-  if (input.currentProject !== null) sections.push("", "--- Current Project Memory ---", input.currentProject || "(empty)");
   if (input.currentFailures) sections.push("", "--- Existing Failure Memories ---", `<memory-context>\n${input.currentFailures}\n</memory-context>`);
   sections.push("", "--- Conversation to Review ---", input.parts.join("\n\n"));
   return sections.join("\n");
@@ -99,20 +83,17 @@ function buildSubprocessReviewPrompt(input) {
   const sections = [
     COMBINED_REVIEW_PROMPT,
     "",
-    buildMemoryTargetRoutingGuidance(input.currentProject !== null),
+    buildMemoryTargetRoutingGuidance(),
     "",
     "--- Current Memory ---", input.currentMemory || "(empty)",
     "", "--- Current User Profile ---", input.currentUser || "(empty)",
   ];
-  if (input.currentProject !== null) sections.push("", "--- Current Project Memory ---", input.currentProject || "(empty)");
   if (input.currentFailures) sections.push("", "--- Existing Failure Memories ---", input.currentFailures);
   sections.push("", "--- Conversation to Review ---", input.parts.join("\n\n"));
   return sections.join("\n");
 }
 
-export function setupBackgroundReview(pi, store, projectStoreRef, config, options = {}) {
-  const dbManager = options.dbManager ?? null;
-  const projectNameRef = options.projectName ?? null;
+export function setupBackgroundReview(pi, store, config, options = {}) {
   const ensureMemoryReady = options.ensureMemoryReady ?? null;
   let turnsSinceReview = 0;
   let toolCallsSinceReview = 0;
@@ -131,29 +112,19 @@ export function setupBackgroundReview(pi, store, projectStoreRef, config, option
     const parts = Number.isFinite(config.reviewRecentMessages) && config.reviewRecentMessages > 0
       ? allParts.slice(-config.reviewRecentMessages)
       : allParts;
-    const activeProjectStore = resolveRef(projectStoreRef);
-    const activeProjectName = resolveName(projectNameRef);
-    let failureEntries;
-    try {
-      failureEntries = activeProjectStore
-        ? await store.readFailureEntriesForProject(activeProjectName)
-        : await store.readFailureEntriesForProject(activeProjectName);
-    } catch {
-      failureEntries = store.getFailureEntriesForProject(activeProjectName);
-    }
-    const input = reviewPromptInput(store, activeProjectStore, activeProjectName, parts, failureEntries);
+    const input = reviewPromptInput(store, parts, store.getAllFailureEntries());
     const subprocessPrompt = buildSubprocessReviewPrompt(input);
     const directPrompt = buildDirectUserPrompt(input);
 
     let directFailure = null;
     if (usesDirectTransport(config)) {
-      const result = await runDirectMemoryCompletion(ctx, store, activeProjectStore, {
-        systemPrompt: [DIRECT_REVIEW_SYSTEM_PROMPT, "", buildMemoryTargetRoutingGuidance(activeProjectStore !== null)].join("\n"),
+      const result = await runDirectMemoryCompletion(ctx, store, {
+        systemPrompt: [DIRECT_REVIEW_SYSTEM_PROMPT, "", buildMemoryTargetRoutingGuidance()].join("\n"),
         userPrompt: directPrompt,
         config,
         timeoutMs: reviewTimeoutMs,
         signal: sessionAbort.signal,
-      }, activeProjectName);
+      });
       if (sessionAbort.signal.aborted) return;
       if (result.ok) {
         if (result.appliedCount > 0) notify(ctx, "💾 Memory auto-reviewed and updated", "info");
@@ -182,8 +153,8 @@ export function setupBackgroundReview(pi, store, projectStoreRef, config, option
     sessionAbort.abort();
   });
 
-  pi.on("message_end", async (event, _ctx) => {
-    const message = projectUserMessage(event.message, config.userMessageCustomTypes);
+  pi.on("message_end", async (event) => {
+    const message = asUserMessage(event.message, config.userMessageCustomTypes);
     if (message) userTurnCount++;
   });
 
@@ -209,11 +180,11 @@ export function setupBackgroundReview(pi, store, projectStoreRef, config, option
   });
 }
 
-export function setupSessionFlush(pi, store, projectStoreRef, config, dbManager = null, projectNameRef = null, deps = {}) {
+export function setupSessionFlush(pi, store, config, deps = {}) {
   let userTurnCount = 0;
 
   pi.on("message_end", async (event) => {
-    const message = projectUserMessage(event.message, config.userMessageCustomTypes);
+    const message = asUserMessage(event.message, config.userMessageCustomTypes);
     if (message) userTurnCount++;
   });
 
@@ -224,18 +195,16 @@ export function setupSessionFlush(pi, store, projectStoreRef, config, dbManager 
       const entries = getBranch(ctx);
       const parts = formatConversationParts(entries, config.flushRecentMessages, config.userMessageCustomTypes);
       await deps.ensureMemoryReady?.(ctx);
-      const activeProjectStore = resolveRef(projectStoreRef);
-      const activeProjectName = resolveName(projectNameRef);
       if (signal?.aborted) return;
       const started = Date.now();
       if (usesDirectTransport(config)) {
-        const result = await runDirectMemoryCompletion(ctx, store, activeProjectStore, {
-          systemPrompt: [DIRECT_FLUSH_SYSTEM_PROMPT, "", buildMemoryTargetRoutingGuidance(activeProjectStore !== null)].join("\n"),
-          userPrompt: buildDirectFlushUserPrompt(store, activeProjectStore, parts),
+        const result = await runDirectMemoryCompletion(ctx, store, {
+          systemPrompt: [DIRECT_FLUSH_SYSTEM_PROMPT, "", buildMemoryTargetRoutingGuidance()].join("\n"),
+          userPrompt: buildDirectFlushUserPrompt(store, parts),
           config,
           timeoutMs,
           signal,
-        }, activeProjectName);
+        });
         if (result.ok) return;
       }
       const elapsed = Date.now() - started;
@@ -250,7 +219,7 @@ export function setupSessionFlush(pi, store, projectStoreRef, config, dbManager 
       const flushMessage = [
         FLUSH_PROMPT,
         "",
-        buildMemoryTargetRoutingGuidance(activeProjectStore !== null),
+        buildMemoryTargetRoutingGuidance(),
         "",
         "--- Conversation ---",
         parts.join("\n\n"),
@@ -280,15 +249,12 @@ export function setupSessionFlush(pi, store, projectStoreRef, config, dbManager 
   });
 }
 
-function buildDirectFlushUserPrompt(store, projectStore, parts) {
+function buildDirectFlushUserPrompt(store, parts) {
   const sections = [
     "--- Current Memory ---", store.getMemoryEntries().join(ENTRY_DELIMITER) || "(empty)",
     "", "--- Current User Profile ---", store.getUserEntries().join(ENTRY_DELIMITER) || "(empty)",
+    "", "--- Conversation ---", parts.join("\n\n"),
   ];
-  if (projectStore) {
-    sections.push("", "--- Current Project Memory ---", projectStore.getMemoryEntries().join(ENTRY_DELIMITER) || "(empty)");
-  }
-  sections.push("", "--- Conversation ---", parts.join("\n\n"));
   return sections.join("\n");
 }
 
@@ -338,7 +304,7 @@ function extractCorrectionDirective(text) {
   return cleaned || text;
 }
 
-export function setupCorrectionDetector(pi, store, projectStoreRef, config, dbManager = null, projectNameRef = null, deps = {}) {
+export function setupCorrectionDetector(pi, store, config, deps = {}) {
   if (!config.correctionDetection) return;
   let pendingCorrection;
   let turnsSinceLastCorrection = 3;
@@ -349,34 +315,29 @@ export function setupCorrectionDetector(pi, store, projectStoreRef, config, dbMa
     turnsSinceLastCorrection = 0;
     const entries = getBranch(ctx);
     const parts = formatConversationParts(entries, 6, config.userMessageCustomTypes);
-    const activeProjectStore = resolveRef(projectStoreRef);
-    const activeProjectName = resolveName(projectNameRef);
     const promptBody = [
       "--- Current Memory ---", store.getMemoryEntries().join(ENTRY_DELIMITER) || "(empty)",
       "", "--- Current User Profile ---", store.getUserEntries().join(ENTRY_DELIMITER) || "(empty)",
+      "", "--- User Correction to Save ---", correctionText, "", "--- Recent Conversation ---", parts.join("\n\n"),
     ];
-    if (activeProjectStore) {
-      promptBody.push("", "--- Current Project Memory ---", activeProjectStore.getMemoryEntries().join(ENTRY_DELIMITER) || "(empty)");
-    }
-    promptBody.push("", "--- User Correction to Save ---", correctionText, "", "--- Recent Conversation ---", parts.join("\n\n"));
 
     let savedViaLlm = false;
     let handledDirect = false;
     if (usesDirectTransport(config)) {
-      const result = await runDirectMemoryCompletion(ctx, store, activeProjectStore, {
-        systemPrompt: [DIRECT_CORRECTION_SYSTEM_PROMPT, "", buildMemoryTargetRoutingGuidance(activeProjectStore !== null)].join("\n"),
+      const result = await runDirectMemoryCompletion(ctx, store, {
+        systemPrompt: [DIRECT_CORRECTION_SYSTEM_PROMPT, "", buildMemoryTargetRoutingGuidance()].join("\n"),
         userPrompt: promptBody.join("\n"),
         config,
         timeoutMs: 30000,
         signal: ctx?.signal,
-      }, activeProjectName);
+      });
       if (result.ok) {
         savedViaLlm = result.appliedCount > 0;
         handledDirect = true;
       }
     }
     if (!handledDirect) {
-      const subprocessPrompt = [CORRECTION_SAVE_PROMPT, "", buildMemoryTargetRoutingGuidance(activeProjectStore !== null), "", ...promptBody].join("\n");
+      const subprocessPrompt = [CORRECTION_SAVE_PROMPT, "", buildMemoryTargetRoutingGuidance(), "", ...promptBody].join("\n");
       const result = await runSubprocessPrompt(pi, subprocessPrompt, config, {
         cwd: ctx?.cwd,
         model: resolveChildPiModel(ctx?.model),
@@ -394,13 +355,12 @@ export function setupCorrectionDetector(pi, store, projectStoreRef, config, dbMa
       await store.addFailure(directive, {
         category: "correction",
         failureReason: "User corrected the agent",
-        project: activeProjectStore ? activeProjectName ?? undefined : undefined,
       });
     } catch { /* best effort */ }
   }
 
-  pi.on("message_end", async (event, _ctx) => {
-    const message = projectUserMessage(event?.message, config.userMessageCustomTypes);
+  pi.on("message_end", async (event) => {
+    const message = asUserMessage(event?.message, config.userMessageCustomTypes);
     if (!message) return;
     const text = getMessageText(message, 1000);
     if (!text) return;
@@ -433,8 +393,7 @@ function entriesForTarget(store, target) {
   return store.getMemoryEntries();
 }
 
-function labelForTarget(target, toolTarget) {
-  if (toolTarget === "project") return "Project Memory";
+function labelForTarget(target) {
   if (target === "user") return "User Profile";
   if (target === "failure") return "Failure Memory";
   return "Memory";
@@ -461,16 +420,16 @@ function usageSignalsSectionText(usageSignals, entries) {
   return lines.join("\n");
 }
 
-function buildConsolidationPrompt(target, toolTarget, entries, usageSignals, scoped = false) {
+function buildConsolidationPrompt(target, entries, usageSignals, scoped = false) {
   const lines = [
     CONSOLIDATION_PROMPT,
     "",
-    `--- Current ${labelForTarget(target, toolTarget)} Entries ---`,
+    `--- Current ${labelForTarget(target)} Entries ---`,
     entries.join(ENTRY_DELIMITER) || "(empty)",
   ];
   const signals = usageSignalsSectionText(usageSignals, entries);
   if (signals) lines.push("", signals);
-  lines.push("", `Use memory_add, memory_replace, or memory_remove to consolidate. Target: '${toolTarget}'`);
+  lines.push("", `Use memory_add, memory_replace, or memory_remove to consolidate. Target: '${target}'`);
   if (scoped) lines.push("This pass covers ONLY the entries listed above. Do NOT modify entries not listed above.");
   return lines.join("\n");
 }
@@ -487,38 +446,35 @@ function takeChunk(entries, chunkChars) {
   return batch;
 }
 
-export async function triggerConsolidation(pi, store, target, signal, timeoutMs = DEFAULT_CONSOLIDATION_TIMEOUT_MS, toolTarget = target, config = {}, directCtx = null, dbManager = null, projectName = null, deps = {}) {
+export async function triggerConsolidation(pi, store, target, signal, timeoutMs = DEFAULT_CONSOLIDATION_TIMEOUT_MS, config = {}, directCtx = null, dbManager = null) {
   const entries = entriesForTarget(store, target);
   if (entries.length === 0) return { consolidated: true, rounds: 0 };
   let usageSignals = null;
   if (dbManager && config.consolidationUsageSignals !== false) {
     try {
-      usageSignals = getMemoryUsageSignals(dbManager, {
-        target,
-        project: toolTarget === "project" ? projectName ?? null : null,
-      });
+      usageSignals = getMemoryUsageSignals(dbManager, { target });
     } catch { usageSignals = null; }
   }
 
   if (directCtx && usesDirectTransport(config)) {
     const signals = usageSignalsSectionText(usageSignals, entries);
-    const result = await runDirectMemoryCompletion(directCtx, store, toolTarget === "project" ? store : null, {
+    const result = await runDirectMemoryCompletion(directCtx, store, {
       systemPrompt: DIRECT_CONSOLIDATION_SYSTEM_PROMPT,
       userPrompt: [
-        `--- Current ${labelForTarget(target, toolTarget)} Entries (target: '${toolTarget}') ---`,
+        `--- Current ${labelForTarget(target)} Entries (target: '${target}') ---`,
         entries.join(ENTRY_DELIMITER) || "(empty)",
         ...(signals ? ["", signals] : []),
         "",
-        `Only emit operations with "target": "${toolTarget}".`,
+        `Only emit operations with "target": "${target}".`,
       ].join("\n"),
       config,
       timeoutMs,
       signal,
       requireAtomicShrink: true,
-      expectedTarget: toolTarget,
-    }, projectName);
+      expectedTarget: target,
+    });
     if (result.ok && result.appliedCount > 0) return { consolidated: true };
-    if (result.ok && result.fallbackReason === "empty_response") {
+    if (!result.ok && result.fallbackReason === "empty_response") {
       return { consolidated: false, error: "Model returned an empty completion; no consolidation attempted" };
     }
   }
@@ -530,7 +486,7 @@ export async function triggerConsolidation(pi, store, target, signal, timeoutMs 
   const goal = store.capacityGoal?.(target) ?? chunkChars;
 
   if (!chunking) {
-    const prompt = buildConsolidationPrompt(target, toolTarget, entries, usageSignals);
+    const prompt = buildConsolidationPrompt(target, entries, usageSignals);
     const result = await runSubprocessPrompt(pi, prompt, config, { signal, timeoutMs });
     if (result.code === 0) return { consolidated: true };
     const stderr = cleanChildStderr(result.stderr);
@@ -543,7 +499,6 @@ export async function triggerConsolidation(pi, store, target, signal, timeoutMs 
     };
   }
 
-  let promptEntries = entries;
   if (store.capacityUsage?.(target) <= goal) return { consolidated: true, rounds: 0 };
   const deadline = Date.now() + timeoutMs;
   let completedRounds = 0;
@@ -551,7 +506,7 @@ export async function triggerConsolidation(pi, store, target, signal, timeoutMs 
   const notes = [];
   let offset = 0;
   while (completedRounds < 6) {
-    promptEntries = entriesForTarget(store, target);
+    const promptEntries = entriesForTarget(store, target);
     if (promptEntries.length === 0) break;
     const promptTotal = promptEntries.join(ENTRY_DELIMITER).length;
     if (promptTotal <= chunkChars && (store.capacityUsage?.(target) ?? promptTotal) <= goal) break;
@@ -562,7 +517,7 @@ export async function triggerConsolidation(pi, store, target, signal, timeoutMs 
     const fitsOneChunk = promptTotal <= chunkChars;
     const usageBefore = store.capacityUsage?.(target) ?? promptTotal;
     const batch = fitsOneChunk ? promptEntries : takeChunk(promptEntries.slice(offset), chunkChars);
-    const result = await runSubprocessPrompt(pi, buildConsolidationPrompt(target, toolTarget, batch, usageSignals, !fitsOneChunk), config, {
+    const result = await runSubprocessPrompt(pi, buildConsolidationPrompt(target, batch, usageSignals, !fitsOneChunk), config, {
       signal,
       timeoutMs: Math.min(timeoutMs, remaining),
     });
@@ -601,35 +556,30 @@ export async function triggerConsolidation(pi, store, target, signal, timeoutMs 
   return { consolidated: false, error: notes.join("; ") };
 }
 
-export function registerConsolidateCommand(pi, store, config, projectStoreRef, projectNameRef, dbManager) {
+export function registerConsolidateCommand(pi, store, config, dbManager) {
   pi.registerCommand("memory-consolidate", {
     description: "Manually trigger memory consolidation to free up space",
     handler: async (_args, ctx) => {
       const results = [];
-      const activeProjectStore = resolveRef(projectStoreRef);
-      const activeProjectName = resolveName(projectNameRef);
       const targets = [
-        { label: "memory", store, target: "memory", toolTarget: "memory" },
-        { label: "user", store, target: "user", toolTarget: "user" },
-        { label: "failure", store, target: "failure", toolTarget: "failure" },
+        { label: "memory", target: "memory" },
+        { label: "user", target: "user" },
+        { label: "failure", target: "failure" },
       ];
-      if (activeProjectStore) {
-        targets.push({ label: activeProjectName ? `project:${activeProjectName}` : "project", store: activeProjectStore, target: "memory", toolTarget: "project" });
-      }
-      notify(ctx, `🔄 Starting memory consolidation for ${targets.length} target${targets.length === 1 ? "" : "s"}...`, "info");
+      notify(ctx, `Starting memory consolidation for ${targets.length} targets...`, "info");
       for (const item of targets) {
-        const entries = entriesForTarget(item.store, item.target);
+        const entries = entriesForTarget(store, item.target);
         if (entries.length === 0) {
           results.push(`${item.label}: (empty, nothing to consolidate)`);
           continue;
         }
-        notify(ctx, `⏳ Consolidating ${item.label}...`, "info");
+        notify(ctx, `Consolidating ${item.label}...`, "info");
         const result = await triggerConsolidation(
-          pi, item.store, item.target, ctx?.signal, config.consolidationTimeoutMs,
-          item.toolTarget, config, ctx, dbManager, activeProjectName,
+          pi, store, item.target, ctx?.signal, config.consolidationTimeoutMs,
+          config, ctx, dbManager,
         );
         if (result.consolidated) {
-          await item.store.loadFromDisk();
+          await store.loadFromDisk();
           const roundsNote = result.rounds ? ` (${result.rounds} round${result.rounds === 1 ? "" : "s"})` : "";
           const partialNote = result.partial ? ` ⚠️ partial: ${result.error ?? "incomplete"}` : "";
           results.push(`${item.label}: ✅ consolidated${roundsNote}${partialNote}`);
@@ -637,74 +587,54 @@ export function registerConsolidateCommand(pi, store, config, projectStoreRef, p
           results.push(`${item.label}: ❌ ${result.error}`);
         }
       }
-      const summary = `\n  🔄 Memory Consolidation\n  ${"─".repeat(30)}\n${results.map((r) => `  ${r}`).join("\n")}`;
+      const summary = `\nMemory consolidation\n${"─".repeat(30)}\n${results.map((r) => `  ${r}`).join("\n")}`;
       notify(ctx, summary, "info");
     },
   });
 }
 
-export function registerInsightsCommand(pi, store, projectStoreRef, projectNameRef, dbManager = null) {
+export function registerInsightsCommand(pi, store, dbManager = null) {
   pi.registerCommand("memory-insights", {
-    description: "Show what's stored in persistent memory",
+    description: "Show what's stored in the workspace knowledge base",
     handler: async (_args, ctx) => {
       const memoryEntries = store.getMemoryEntries();
       const userEntries = store.getUserEntries();
-      const activeProjectStore = resolveRef(projectStoreRef);
-      const activeProjectName = resolveName(projectNameRef);
-      const projectEntries = activeProjectStore ? activeProjectStore.getMemoryEntries() : null;
-      const lines = ["", "  ╔══════════════════════════════════════════════╗", "  ║            🧠 Memory Insights                ║", "  ╚══════════════════════════════════════════════╝", ""];
-      lines.push("  📋 MEMORY (your personal notes)", `  ${"─".repeat(44)}`);
-      if (!memoryEntries.length) lines.push("  (empty)");
-      else memoryEntries.forEach((e, i) => lines.push(`  ${i + 1}. ${e.length > 100 ? e.slice(0, 100) + "..." : e}`));
-      lines.push("", "  👤 USER PROFILE", `  ${"─".repeat(44)}`);
-      if (!userEntries.length) lines.push("  (empty)");
-      else userEntries.forEach((e, i) => lines.push(`  ${i + 1}. ${e.length > 100 ? e.slice(0, 100) + "..." : e}`));
-      lines.push("");
-      if (projectEntries !== null) {
-        lines.push(`  📁 PROJECT MEMORY: ${activeProjectName ?? ""}`, `  ${"─".repeat(44)}`);
-        if (!projectEntries.length) lines.push("  (empty)");
-        else projectEntries.forEach((e, i) => lines.push(`  ${i + 1}. ${e.length > 100 ? e.slice(0, 100) + "..." : e}`));
+      const failureEntries = store.getAllFailureEntries();
+      const lines = ["", "Workspace knowledge base", "─".repeat(44), ""];
+      const addEntries = (title, entries) => {
+        lines.push(`${title} (${entries.length} ${entries.length === 1 ? "entry" : "entries"})`);
+        if (!entries.length) lines.push("  (empty)");
+        else entries.forEach((entry, index) => {
+          const excerpt = entry.length > 100 ? `${entry.slice(0, 100)}...` : entry;
+          lines.push(`  ${index + 1}. ${excerpt.replace(/\s+/g, " ").trim()}`);
+        });
         lines.push("");
-      }
+      };
+      addEntries("MEMORY (workspace notes)", memoryEntries);
+      addEntries("USER PROFILE", userEntries);
+      addEntries("FAILURES & LESSONS", failureEntries);
       if (dbManager) {
         try {
-          const addUsage = (label, target, project) => {
-            const signals = getMemoryUsageSignals(dbManager, { target, project });
-            const total = Number(dbManager.getDb().prepare("SELECT COUNT(*) as count FROM memories WHERE target = ? AND project IS ?").get(target, project)?.count ?? 0);
+          const addUsage = (label, target) => {
+            const signals = getMemoryUsageSignals(dbManager, { target });
+            const total = Number(dbManager.getDb().prepare("SELECT COUNT(*) as count FROM memories WHERE target = ?").get(target)?.count ?? 0);
             if (total === 0) return;
-            lines.push(`  🔍 USAGE — ${label}: ${signals.size} of ${total} entries recalled via memory_search`);
+            lines.push(`USAGE — ${label}: ${signals.size} of ${total} entries recalled via memory_search`);
             if (signals.size === 0) lines.push("  (no recorded recalls yet — usage accrues as memory_search runs)");
             else {
               const top = [...signals.entries()].sort((a, b) => b[1].hits - a[1].hits).slice(0, 5);
-              top.forEach(([content, signal], i) => {
+              top.forEach(([content, signal], index) => {
                 const excerpt = content.replace(/\s+/g, " ").trim().slice(0, 67);
-                lines.push(`  ${i + 1}. ${signal.hits}x (last ${signal.lastHit}) — ${excerpt}${content.length > 67 ? "..." : ""}`);
+                lines.push(`  ${index + 1}. ${signal.hits}x (last ${signal.lastHit}) — ${excerpt}${content.length > 67 ? "..." : ""}`);
               });
             }
             lines.push("");
           };
-          addUsage("global memory", "memory", null);
-          if (activeProjectStore && activeProjectName) addUsage(`project:${activeProjectName}`, "memory", activeProjectName);
+          addUsage("workspace memory", "memory");
+          addUsage("user profile", "user");
+          addUsage("failure memory", "failure");
         } catch { /* fail open */ }
       }
-      notify(ctx, lines.join("\n"), "info");
-    },
-  });
-}
-
-export function registerSkillsCommand(pi, skillStore, config = {}) {
-  pi.registerCommand("memory-skills", {
-    description: "List and manage saved procedural skills",
-    handler: async (_args, ctx) => {
-      const skills = await skillStore.loadIndex();
-      const lines = ["", "  🧠 Procedural Skills", ""];
-      if (skills.length === 0) lines.push("  (no skills saved)");
-      for (const skill of skills) {
-        const badge = skill.scope === "global" ? "[G]" : "[P]";
-        lines.push(`  ${badge} ${skill.skillId} — ${skill.description}`);
-        lines.push(`      Path: ${skill.path}`);
-      }
-      lines.push("");
       notify(ctx, lines.join("\n"), "info");
     },
   });
@@ -724,46 +654,14 @@ export function registerInterviewCommand(pi, store) {
   });
 }
 
-export function registerSwitchProjectCommand(pi, config = {}) {
-  pi.registerCommand("memory-switch-project", {
-    description: "List available project memories and their entry counts",
-    handler: async (_args, ctx) => {
-      const projectsDir = resolveProjectsRoot(
-        config.projectsMemoryDir ?? "projects-memory",
-        resolveWorkspaceMemoryDir(ctx?.cwd ?? process.cwd()),
-      );
-      let projects = [];
-      try {
-        const entries = await fs.readdir(projectsDir, { withFileTypes: true });
-        for (const entry of entries) {
-          if (!entry.isDirectory()) continue;
-          try { await fs.access(path.join(projectsDir, entry.name, MEMORY_FILE)); projects.push(entry.name); } catch { /* skip */ }
-        }
-      } catch { /* no dir */ }
-      if (projects.length === 0) {
-        notify(ctx, "\n  📁 No project memories found.\n\n  Project memory is automatically created when you use memory_add with\n  target 'project' while working in a project directory.\n", "info");
-        return;
-      }
-      const lines = ["", "  ╔══════════════════════════════════════════════╗", "  ║        📁 Project Memory — Switch           ║", "  ╚══════════════════════════════════════════════╝", "", "  Available project memories:", ""];
-      for (const proj of projects.sort()) {
-        let entryCount = 0;
-        try { entryCount = (await fs.readFile(path.join(projectsDir, proj, MEMORY_FILE), "utf-8")).split("\n§\n").filter(Boolean).length; } catch { /* ignore */ }
-        lines.push(`  📁 ${proj} (${entryCount} ${entryCount === 1 ? "entry" : "entries"})`);
-      }
-      lines.push("", "  Use memory_add with target 'project' to manage", "  project-scoped memory. Project is auto-detected from", `  your current directory: ${process.cwd()}`, "");
-      notify(ctx, lines.join("\n"), "info");
-    },
-  });
-}
-
 export function registerIndexSessionsCommand(pi, config, dbManager, sessionsDir = resolveSessionsDir()) {
   pi.registerCommand("memory-index-sessions", {
-    description: "Import past Pi sessions into the search database",
+    description: "Import past Pi sessions from this workspace into the search database",
     handler: async (_args, ctx) => {
-      notify(ctx, "🔍 Scanning session directories...", "info");
+      notify(ctx, "🔍 Scanning workspace session files...", "info");
       try {
         const result = await indexAllSessionsAsync(
-          dbManager, sessionsDir, undefined, retentionCutoffMs(config.sessionRetentionDays), config.sessionIndexExclude,
+          dbManager, sessionsDir, retentionCutoffMs(config.sessionRetentionDays), config.sessionIndexExclude,
         );
         const stats = getSessionStats(dbManager);
         let output = `\n✅ Session indexing complete!\n\n📊 Results:\n`;
@@ -772,18 +670,15 @@ export function registerIndexSessionsCommand(pi, config, dbManager, sessionsDir 
         output += `├─ Sessions skipped (already indexed): ${result.sessionsSkipped}\n`;
         if (result.nonSessionSkipped) output += `├─ Non-session files skipped: ${result.nonSessionSkipped}\n`;
         if (result.expiredSkipped) output += `├─ Sessions skipped (outside retention): ${result.expiredSkipped}\n`;
+        if (result.foreignSkipped) output += `├─ Sessions skipped (other workspaces): ${result.foreignSkipped}\n`;
         output += `└─ Messages indexed: ${result.messagesIndexed}\n`;
-        if (stats.projects.length > 0) {
-          output += `\n📁 Projects indexed:\n`;
-          for (const p of stats.projects) output += `├─ ${p.project}: ${p.sessions} sessions, ${p.messages} messages\n`;
-        }
-        output += `\n📈 Database totals:\n├─ ${stats.totalSessions} sessions\n├─ ${stats.totalMessages} messages\n└─ ${stats.projects.length} projects\n`;
+        output += `\n📈 Database totals:\n├─ ${stats.totalSessions} sessions\n└─ ${stats.totalMessages} messages\n`;
         if (result.errors.length > 0) {
           output += `\n⚠️ Errors (${result.errors.length}):\n`;
           result.errors.slice(0, 3).forEach((err) => { output += `├─ ${err}\n`; });
           if (result.errors.length > 3) output += `└─ ... and ${result.errors.length - 3} more\n`;
         }
-        output += `\n💡 Use the session_search tool to search across indexed sessions.`;
+        output += `\n💡 Use the session_search tool to search indexed sessions from this workspace.`;
         notify(ctx, output, "info");
       } catch (err) {
         notify(ctx, `❌ Session indexing failed: ${err instanceof Error ? err.message : String(err)}`, "error");
@@ -792,7 +687,7 @@ export function registerIndexSessionsCommand(pi, config, dbManager, sessionsDir 
   });
 }
 
-export function registerSyncMarkdownCommand(pi, dbManager, globalDir, projectsMemoryDir, agentRoot) {
+export function registerSyncMarkdownCommand(pi, dbManager, globalDir) {
   pi.registerCommand("memory-sync-markdown", {
     description: "Reconcile the SQLite search mirror with Markdown memory files",
     handler: async (_args, ctx) => {
@@ -800,9 +695,8 @@ export function registerSyncMarkdownCommand(pi, dbManager, globalDir, projectsMe
       try {
         const currentGlobalDir = typeof globalDir === "function"
           ? globalDir(ctx?.cwd ?? process.cwd())
-          : (ctx?.cwd ? resolveWorkspaceMemoryDir(ctx.cwd) : globalDir);
-        const storageRoot = typeof globalDir === "function" ? currentGlobalDir : (agentRoot ?? currentGlobalDir);
-        const counters = await syncMarkdownMemoriesToSqlite(dbManager, currentGlobalDir, projectsMemoryDir, storageRoot, { force: true });
+          : globalDir;
+        const counters = await syncMarkdownMemoriesToSqlite(dbManager, currentGlobalDir, { force: true });
         const lines = [
           "", "✅ Markdown → SQLite sync complete!", "", "📊 Results:",
           `├─ Files scanned: ${counters.filesScanned}`,
@@ -811,7 +705,6 @@ export function registerSyncMarkdownCommand(pi, dbManager, globalDir, projectsMe
           `├─ Skipped as duplicates: ${counters.skipped}`,
           `└─ Removed orphaned rows: ${counters.removed}`,
         ];
-        if (counters.projectCount > 0) lines.push("", `📁 Project memories scanned: ${counters.projectCount}`);
         if (counters.warnings.length > 0) {
           lines.push("", `⚠️ Warnings (${counters.warnings.length}):`);
           counters.warnings.slice(0, 5).forEach((w) => lines.push(`├─ ${w}`));
@@ -825,11 +718,11 @@ export function registerSyncMarkdownCommand(pi, dbManager, globalDir, projectsMe
   });
 }
 
-export function registerPreviewContextCommand(pi, store, projectStoreRef, projectNameRef, config, standing = null) {
+export function registerPreviewContextCommand(pi, store, config, standing = null) {
   pi.registerCommand("memory-preview-context", {
     description: "Preview the memory policy or legacy memory context blocks",
     handler: async (_args, ctx) => {
-      const lines = ["", "  ╔══════════════════════════════════════════════╗", "  ║        Injected Context Preview             ║", "  ╚══════════════════════════════════════════════╝", ""];
+      const lines = ["", "Injected context preview", "────────────────────────", ""];
       let blockCount = 0;
       if (config.memoryMode === "policy-only") {
         const policyPrompt = resolveMemoryPolicyPrompt(config);
@@ -838,13 +731,9 @@ export function registerPreviewContextCommand(pi, store, projectStoreRef, projec
         if (policyPrompt) { blockCount++; lines.push(policyPrompt, ""); }
         else lines.push("  No memory policy context is injected for this policy style.", "");
       } else {
-        const activeProjectStore = resolveRef(projectStoreRef);
-        const activeProjectName = resolveName(projectNameRef);
         const memoryBlock = store.formatForSystemPrompt();
-        const projectBlock = activeProjectStore ? activeProjectStore.formatProjectBlock(activeProjectName ?? "") : "";
         lines.push("  This is the memory context appended to the system prompt.", "");
         if (memoryBlock) { blockCount++; lines.push("  ── MEMORY + USER + RECENT FAILURES ─────────────────────────", memoryBlock, ""); }
-        if (projectBlock) { blockCount++; lines.push(`  ── PROJECT MEMORY (${activeProjectName ?? ""}) ─────────────────────────`, projectBlock, ""); }
         if (blockCount === 0) lines.push("  No memory context blocks are currently injected.", "  Add memory entries, then run this command again.", "");
       }
       const rendered = standing?.render?.();
@@ -862,7 +751,7 @@ export function registerPreviewContextCommand(pi, store, projectStoreRef, projec
 
 function formatPinList(store) {
   const instructions = store.list();
-  const lines = ["", "  ╔══════════════════════════════════════════════╗", "  ║          📌 Standing Instructions            ║", "  ╚══════════════════════════════════════════════╝", ""];
+  const lines = ["", "Standing instructions", "─────────────────────", ""];
   if (instructions.length === 0) {
     lines.push("  (none pinned)", "", "  Pin a rule that must hold in every session:", "    /memory-pin never run find / or other root-wide searches", "");
     return lines;
@@ -914,31 +803,32 @@ export function registerStandingPinCommand(pi, store) {
 
 export function registerLearnMemoryCommand(pi) {
   pi.registerCommand("learn-memory-tool", {
-    description: "Learn how to use the workspace memory extension effectively",
+    description: "Learn how to use the workspace knowledge base extension effectively",
     handler: async (_args, ctx) => {
-      notify(ctx, [
+      const lines = [
         "",
-        "  ╔══════════════════════════════════════════════╗",
-        "  ║           📦 Hermes Memory Guide             ║",
-        "  ╚══════════════════════════════════════════════╝",
+        "Workspace knowledge base",
+        "────────────────────────",
         "",
-        "  Stores: MEMORY.md (agent notes), USER.md (profile), failures.md (lessons),",
-        "  project MEMORY.md, standing instructions, procedural skills.",
-        "  The SQLite database (memory/memory.sqlite) always lives in the workspace root.",
+        "Every workspace keeps its knowledge under <workspaceRoot>/memory/:",
+        "  MEMORY.md        workspace notes, conventions and architecture decisions",
+        "  USER.md          user profile and preferences",
+        "  failures.md      categorized failures, corrections and lessons",
+        "  STANDING.md      always-injected standing rules",
+        "  memory.sqlite    searchable index of memories and this workspace's sessions",
         "",
-        "  Tools: memory_add, memory_replace, memory_remove, memory_search,",
-        "  session_search, skill_manage.",
+        "Tools: memory_add, memory_replace, memory_remove, memory_search, session_search.",
         "",
-        "  Commands: /memory-insights, /memory-skills, /memory-consolidate,",
-        "  /memory-interview, /memory-switch-project, /memory-index-sessions,",
-        "  /memory-sync-markdown, /memory-preview-context, /memory-pin.",
+        "Commands: /memory-insights, /memory-consolidate, /memory-interview,",
+        "/memory-index-sessions, /memory-sync-markdown, /memory-preview-context,",
+        "/memory-pin.",
         "",
-        "  Save durable preferences, corrections, environment facts and conventions.",
-        "  Do not save temporary task state or session progress.",
+        "Save durable workspace conventions, architecture decisions, commands,",
+        "environment facts, corrections and user preferences. Do not save",
+        "temporary task state, session progress, or completed-work logs.",
         "",
-      ].join("\n"), "info");
+      ];
+      notify(ctx, lines.join("\n"), "info");
     },
   });
 }
-
-export { applyReviewOperations };

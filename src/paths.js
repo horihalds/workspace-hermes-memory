@@ -1,9 +1,9 @@
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { DATABASE_DIR, DATABASE_FILENAME, DEFAULT_PROJECTS_MEMORY_DIR } from "./constants.js";
+import { DATABASE_DIR, DATABASE_FILENAME } from "./constants.js";
 
-export function expandHome(input) {
+function expandHome(input) {
   if (input === "~") return os.homedir();
   if (input.startsWith("~/") || input.startsWith("~\\")) {
     return path.join(os.homedir(), input.slice(2));
@@ -23,9 +23,9 @@ export const AGENT_ROOT = resolveAgentRoot();
  *
  * The workspace root is the nearest ancestor carrying a `.git` entry (file or
  * directory, so linked worktrees stay at their own checkout), or the directory
- * itself when outside Git. The SQLite database always lives directly in this
- * root — never in the Pi agent directory. The database file itself lives in
- * the `<workspaceRoot>/memory/` subdirectory.
+ * itself when outside Git. All memory artifacts live directly under this root
+ * in the `memory/` subdirectory — never in the Pi agent directory and never
+ * shared with any other workspace.
  */
 export function resolveWorkspaceRoot(cwd = process.cwd()) {
   let current = path.resolve(cwd || process.cwd());
@@ -51,9 +51,6 @@ export function resolveWorkspaceRoot(cwd = process.cwd()) {
 
 /**
  * Workspace memory directory: `<workspaceRoot>/memory`.
- *
- * Every memory artifact (SQLite database, Markdown stores, skills, project
- * memory, configuration) lives in this directory, never in the Pi agent root.
  */
 export function resolveWorkspaceMemoryDir(cwd = process.cwd()) {
   return path.join(resolveWorkspaceRoot(cwd), DATABASE_DIR);
@@ -66,52 +63,14 @@ export function resolveDatabasePath(cwd = process.cwd(), filename = DATABASE_FIL
   return path.join(resolveWorkspaceMemoryDir(cwd), filename);
 }
 
-export function normalizeConfiguredMemoryDir(input, agentRoot = AGENT_ROOT) {
-  const trimmed = input.trim();
-  if (!trimmed) return undefined;
-  const expanded = expandHome(trimmed);
-  if (path.isAbsolute(expanded)) return path.normalize(expanded);
-  return path.resolve(agentRoot, expanded);
-}
-
-function isSafeRelativeDirectory(input) {
-  const segments = input.split(/[\\/]+/).filter(Boolean);
-  return segments.length === 1 && segments[0] !== "." && segments[0] !== "..";
-}
-
-export function normalizeProjectsMemoryDir(input, agentRoot = AGENT_ROOT) {
-  const trimmed = input.trim();
-  if (!trimmed) return undefined;
-  const expanded = expandHome(trimmed);
-  let relative = expanded;
-
-  if (path.isAbsolute(expanded)) {
-    const resolved = path.resolve(expanded);
-    const relativeToAgentRoot = path.relative(agentRoot, resolved);
-    if (
-      relativeToAgentRoot === ""
-      || relativeToAgentRoot.startsWith("..")
-      || path.isAbsolute(relativeToAgentRoot)
-    ) {
-      return undefined;
-    }
-    relative = relativeToAgentRoot;
-  }
-
-  const normalized = path.normalize(relative).replace(/^[\\/]+|[\\/]+$/g, "");
-  if (!isSafeRelativeDirectory(normalized)) return undefined;
-  return normalized;
-}
-
-export function resolveProjectsRoot(projectsMemoryDir = DEFAULT_PROJECTS_MEMORY_DIR, agentRoot = AGENT_ROOT) {
-  const normalized = normalizeProjectsMemoryDir(projectsMemoryDir, agentRoot) ?? DEFAULT_PROJECTS_MEMORY_DIR;
-  return path.join(agentRoot, normalized);
-}
-
-export function resolveGlobalMemoryDir(_config, cwd = process.cwd()) {
-  return resolveWorkspaceMemoryDir(cwd);
-}
-
 export function resolveSessionsDir(agentRoot = AGENT_ROOT) {
   return process.env.PI_CODING_AGENT_SESSION_DIR || path.join(agentRoot, "sessions");
+}
+
+export function isPathInside(child, parent) {
+  if (!child || !parent) return false;
+  const resolvedChild = path.resolve(child);
+  const resolvedParent = path.resolve(parent);
+  const relative = path.relative(resolvedParent, resolvedChild);
+  return relative === "" || (!relative.startsWith("..") && !path.isAbsolute(relative));
 }

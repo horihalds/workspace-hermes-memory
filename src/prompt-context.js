@@ -1,28 +1,19 @@
 import { MEMORY_POLICY_PROMPT, MEMORY_POLICY_PROMPT_COMPACT } from "./constants.js";
 
-function withoutSkillGuidance(prompt) {
-  return prompt
-    .split("\n\n")
-    .filter((block) => !/^(Procedural skills:|Use the skill_manage tool)/.test(block))
-    .map((block) => block.split("\n").filter((line) => !line.startsWith("- skill_manage:") && !line.startsWith("- Always pass scope") && !line.startsWith("- Prefer structured")).join("\n"))
-    .join("\n\n");
-}
-
 export function resolveMemoryPolicyPrompt(config) {
   const style = config.memoryPolicyStyle ?? "full";
-  const builtIn = (prompt) => (config.skillsEnabled === false ? withoutSkillGuidance(prompt) : prompt);
   switch (style) {
     case "compact":
-      return builtIn(MEMORY_POLICY_PROMPT_COMPACT);
+      return MEMORY_POLICY_PROMPT_COMPACT;
     case "custom":
       return config.memoryPolicyCustomText && config.memoryPolicyCustomText.trim().length > 0
         ? config.memoryPolicyCustomText
-        : builtIn(MEMORY_POLICY_PROMPT_COMPACT);
+        : MEMORY_POLICY_PROMPT_COMPACT;
     case "none":
       return "";
     case "full":
     default:
-      return builtIn(MEMORY_POLICY_PROMPT);
+      return MEMORY_POLICY_PROMPT;
   }
 }
 
@@ -41,17 +32,27 @@ export function fenceMemoryContext(block) {
   ].join("\n");
 }
 
-export async function buildPromptContext(config, store, projectStore, projectName, standing = null, forChild = false) {
+function workspaceContextBlock(workspaceRoot) {
+  if (!workspaceRoot) return "";
+  return [
+    "<workspace-context>",
+    "The active workspace is the directory this session is working in.",
+    `Workspace root: ${workspaceRoot}`,
+    "Memory is stored only for this workspace.",
+    "</workspace-context>",
+  ].join("\n");
+}
+
+export async function buildPromptContext(config, store, standing = null, workspaceRoot = "") {
   const standingBlock = standing?.formatForSystemPrompt?.() ?? "";
+  const workspaceBlock = workspaceContextBlock(workspaceRoot);
   if (config.memoryMode === "policy-only") {
-    if (forChild) return standingBlock;
-    return [resolveMemoryPolicyPrompt(config), standingBlock].filter(Boolean).join("\n\n");
+    return [workspaceBlock, resolveMemoryPolicyPrompt(config), standingBlock].filter(Boolean).join("\n\n");
   }
   const memoryBlock = store.formatForSystemPrompt();
-  const projectBlock = projectStore ? projectStore.formatProjectBlock(projectName) : "";
   const parts = [];
+  if (workspaceBlock) parts.push(workspaceBlock);
   if (memoryBlock) parts.push(memoryBlock);
-  if (projectBlock) parts.push(projectBlock);
   if (standingBlock) parts.push(standingBlock);
   return parts.join("\n\n");
 }

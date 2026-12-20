@@ -45,7 +45,6 @@ export class MemoryStore {
     this.consolidator = null;
     this.mutationObserver = null;
     this.overflowSince = {};
-    this.fileFingerprints = {};
   }
 
   setConsolidator(fn) {
@@ -129,12 +128,11 @@ export class MemoryStore {
     }
   }
 
-  async runOverflowSweep() {
-    return { attempted: 0, consolidated: 0, deferred: 0, failed: 0, notes: [] };
-  }
-
-  async maintainRecoveryFiles() {
-    return { absentEntryArtifactsRetained: 0, absentEntryArtifactsDropped: 0 };
+  refreshSnapshot() {
+    this.snapshot = {
+      memory: this.renderEntries("memory", this.memoryEntries),
+      user: this.renderEntries("user", this.userEntries),
+    };
   }
 
   async loadFromDisk() {
@@ -142,12 +140,8 @@ export class MemoryStore {
       const filePath = this.pathFor(target);
       const state = await this.readFileState(filePath);
       this.setEntries(target, [...new Set(state.entries)]);
-      this.fileFingerprints[filePath] = state.raw;
     }
-    this.snapshot = {
-      memory: this.renderEntries("memory", this.memoryEntries),
-      user: this.renderEntries("user", this.userEntries),
-    };
+    this.refreshSnapshot();
   }
 
   renderEntries(target, entries) {
@@ -160,8 +154,8 @@ export class MemoryStore {
     return this.addWithConsolidation(target, content, signal, 2, "Entry added.");
   }
 
-  async addWithConsolidation(target, content, signal, retriesLeft, addedMessage, project) {
-    const result = await this.runTargetMutation(target, (entries) => this.planAdd(target, entries, content, addedMessage, project), signal);
+  async addWithConsolidation(target, content, signal, retriesLeft, addedMessage) {
+    const result = await this.runTargetMutation(target, (entries) => this.planAdd(target, entries, content, addedMessage), signal);
     if (result.success && !this.capEnforced) {
       const advisory = this.overflowAdvisory(target);
       if (advisory) return { ...result, message: `${result.message ?? "Entry added."} ${advisory}` };
@@ -199,7 +193,7 @@ export class MemoryStore {
       return { ...result, error: `${result.error} Auto-consolidation attempted but failed: ${consolidation.error || "no reason reported"}` };
     }
     await this.loadFromDisk();
-    const retried = await this.addWithConsolidation(target, content, signal, retriesLeft - 1, addedMessage, project);
+    const retried = await this.addWithConsolidation(target, content, signal, retriesLeft - 1, addedMessage);
     if (retried.success || !retried.error?.startsWith("Memory at ")) return retried;
     return { ...retried, error: `${retried.error} Auto-consolidation ran but did not free enough space.` };
   }
@@ -220,10 +214,10 @@ export class MemoryStore {
       toolState: options.toolState,
       correctedTo: options.correctedTo,
     });
-    return this.addWithConsolidation("failure", text, options.signal, 2, "Failure memory added.", options.project);
+    return this.addWithConsolidation("failure", text, options.signal, 2, "Failure memory added.");
   }
 
-  planAdd(target, entries, content, addedMessage, project) {
+  planAdd(target, entries, content, addedMessage) {
     content = content.trim();
     if (!content) return { success: false, error: "Content cannot be empty." };
     const scanError = scanContent(content);
@@ -231,16 +225,12 @@ export class MemoryStore {
     const delimiterError = this.delimiterError(content);
     if (delimiterError) return { success: false, error: delimiterError };
 
-    const normalizedProject = project?.trim() || null;
-    if (entries.some((entry) => {
-      const decoded = this.decodeEntry(entry);
-      return decoded.text === content && (target !== "failure" || decoded.project === normalizedProject);
-    })) {
+    if (entries.some((entry) => this.decodeEntry(entry).text === content)) {
       return { success: true, message: "Entry already exists (no duplicate added)." };
     }
 
     const stamp = today();
-    const encoded = this.encodeEntry(content, stamp, stamp, project);
+    const encoded = this.encodeEntry(content, stamp, stamp);
     const limit = this.charLimit(target);
     const newTotal = [...entries, encoded].join(ENTRY_DELIMITER).length;
     if (this.capEnforced && newTotal > limit) {
@@ -301,21 +291,17 @@ export class MemoryStore {
           if (scanError) return { success: false, error: scanError };
           const delimiterError = this.delimiterError(normalizedContent);
           if (delimiterError) return { success: false, error: delimiterError };
-          const normalizedProject = operation.project?.trim() || null;
-          if (plannedEntries.some((entry) => {
-            const decoded = this.decodeEntry(entry);
-            return decoded.text === normalizedContent && (target !== "failure" || decoded.project === normalizedProject);
-          })) {
+          if (plannedEntries.some((entry) => this.decodeEntry(entry).text === normalizedContent)) {
             return { success: false, error: "Memory mutation plan would add a duplicate entry." };
           }
-          plannedEntries.push(this.encodeEntry(normalizedContent, stamp, stamp, operation.project));
+          plannedEntries.push(this.encodeEntry(normalizedContent, stamp, stamp));
           continue;
         }
         const oldText = normalizeMemoryLookupText(operation.oldText ?? "");
         if (!oldText) return { success: false, error: `Memory mutation ${operation.action} requires old_text.` };
         const matches = plannedEntries.filter((entry) => this.stripMetadata(entry).includes(oldText));
         if (matches.length === 0) return { success: false, error: `No entry matched '${oldText}'.` };
-        if (matches.length > 1 && !this.areDistinctScopedFailureCopies(target, matches)) {
+        if (matches.length > 1) {
           return { success: false, error: `Multiple entries matched '${oldText}'. Be more specific.` };
         }
         if (operation.action === "remove") {
@@ -331,12 +317,12 @@ export class MemoryStore {
         if (delimiterError) return { success: false, error: delimiterError };
         const replacementError = this.validateWholeEntryReplacement(matches, oldText, content);
         if (replacementError) return { success: false, error: replacementError };
-        if (this.replacementWouldDuplicate(target, plannedEntries, matches, content)) {
+        if (this.replacementWouldDuplicate(plannedEntries, matches, content)) {
           return { success: false, error: "Replacement would create a duplicate entry." };
         }
         const replacements = new Map(matches.map((entry) => {
           const decoded = this.decodeEntry(entry);
-          return [entry, this.encodeEntry(content, decoded.created, stamp, decoded.project ?? undefined)];
+          return [entry, this.encodeEntry(content, decoded.created, stamp)];
         }));
         plannedEntries = plannedEntries.map((entry) => replacements.get(entry) ?? entry);
       }
@@ -367,7 +353,7 @@ export class MemoryStore {
     if (delimiterError) return { success: false, error: delimiterError };
     const matches = entries.filter((e) => this.stripMetadata(e).includes(oldText));
     if (matches.length === 0) return { success: false, error: `No entry matched '${oldText}'.` };
-    if (matches.length > 1 && !this.areDistinctScopedFailureCopies(target, matches)) {
+    if (matches.length > 1) {
       return {
         success: false,
         error: `Multiple entries matched '${oldText}'. Be more specific.`,
@@ -376,13 +362,13 @@ export class MemoryStore {
     }
     const replacementError = this.validateWholeEntryReplacement(matches, oldText, newContent);
     if (replacementError) return { success: false, error: replacementError };
-    if (this.replacementWouldDuplicate(target, entries, matches, newContent)) {
+    if (this.replacementWouldDuplicate(entries, matches, newContent)) {
       return { success: false, error: "Replacement would create a duplicate entry." };
     }
     const stamp = today();
     const replacements = new Map(matches.map((entry) => {
       const decoded = this.decodeEntry(entry);
-      return [entry, this.encodeEntry(newContent, decoded.created, stamp, decoded.project ?? undefined)];
+      return [entry, this.encodeEntry(newContent, decoded.created, stamp)];
     }));
     const testEntries = entries.map((entry) => replacements.get(entry) ?? entry);
     const newTotal = testEntries.join(ENTRY_DELIMITER).length;
@@ -401,7 +387,7 @@ export class MemoryStore {
     if (!oldText) return { success: false, error: "old_text cannot be empty." };
     const matches = entries.filter((e) => this.stripMetadata(e).includes(oldText));
     if (matches.length === 0) return { success: false, error: `No entry matched '${oldText}'.` };
-    if (matches.length > 1 && !this.areDistinctScopedFailureCopies(target, matches)) {
+    if (matches.length > 1) {
       return {
         success: false,
         error: `Multiple entries matched '${oldText}'. Be more specific.`,
@@ -431,13 +417,6 @@ export class MemoryStore {
     return parts.join("\n\n");
   }
 
-  formatProjectBlock(projectName) {
-    if (!this.memoryEntries.length) return "";
-    const content = this.memoryEntries.map((e) => this.stripMetadata(e)).join(ENTRY_DELIMITER);
-    const block = this.renderBlock("memory", content, `PROJECT MEMORY: ${projectName}`);
-    return block ? fenceMemoryContext(block) : "";
-  }
-
   getAllFailureEntries() {
     return this.failureEntries.map((e) => this.stripMetadata(e));
   }
@@ -449,23 +428,6 @@ export class MemoryStore {
     return this.failureEntries
       .map((raw) => this.decodeEntry(raw))
       .filter((entry) => entry.lastReferenced >= cutoffDate || entry.created >= cutoffDate)
-      .map((entry) => entry.text)
-      .filter((text) => scanContent(text) === null);
-  }
-
-  getFailureEntriesForProject(project) {
-    return this.decodeReviewFailureEntries(this.failureEntries, project);
-  }
-
-  async readFailureEntriesForProject(project) {
-    const state = await this.readFileState(this.pathFor("failure"));
-    return this.decodeReviewFailureEntries(state.entries, project);
-  }
-
-  decodeReviewFailureEntries(rawEntries, project) {
-    return rawEntries
-      .map((entry) => this.decodeEntry(entry))
-      .filter((entry) => entry.project === null || (project !== null && entry.project === project))
       .map((entry) => entry.text)
       .filter((text) => scanContent(text) === null);
   }
@@ -482,24 +444,17 @@ export class MemoryStore {
     return [...this.entriesFor(target)];
   }
 
-  encodeEntry(text, created, lastReferenced, project) {
-    const projectMetadata = project?.trim()
-      ? `, project64=${Buffer.from(project.trim(), "utf-8").toString("base64url")}`
-      : "";
-    return `${text} <!-- created=${created}, last=${lastReferenced}${projectMetadata} -->`;
+  encodeEntry(text, created, lastReferenced) {
+    return `${text} <!-- created=${created}, last=${lastReferenced} -->`;
   }
 
   decodeEntry(raw) {
-    const match = raw.match(/^(.*?)\s*<!--\s*created=([^,]+),\s*last=([^,>]+)(?:,\s*project64=([A-Za-z0-9_-]+))?\s*-->\s*$/s);
+    const match = raw.match(/^(.*?)\s*<!--\s*created=([^,]+),\s*last=([^,>]+)(?:,\s*[^>]*)?\s*-->\s*$/s);
     if (match) {
-      let project = null;
-      if (match[4]) {
-        try { project = Buffer.from(match[4], "base64url").toString("utf-8").trim() || null; } catch { /* ignore */ }
-      }
-      return { text: match[1].trim(), created: match[2].trim(), lastReferenced: match[3].trim(), project };
+      return { text: match[1].trim(), created: match[2].trim(), lastReferenced: match[3].trim() };
     }
     const stamp = today();
-    return { text: raw.trim(), created: stamp, lastReferenced: stamp, project: null };
+    return { text: raw.trim(), created: stamp, lastReferenced: stamp };
   }
 
   stripMetadata(text) {
@@ -526,21 +481,9 @@ export class MemoryStore {
     return undefined;
   }
 
-  replacementWouldDuplicate(target, entries, matches, content) {
+  replacementWouldDuplicate(entries, matches, content) {
     const replacedEntries = new Set(matches);
-    const replacedProjects = new Set(matches.map((entry) => this.decodeEntry(entry).project));
-    return entries.some((entry) => {
-      if (replacedEntries.has(entry)) return false;
-      const decoded = this.decodeEntry(entry);
-      return decoded.text === content && (target !== "failure" || replacedProjects.has(decoded.project));
-    });
-  }
-
-  areDistinctScopedFailureCopies(target, entries) {
-    if (target !== "failure") return false;
-    const visibleTexts = new Set(entries.map((entry) => this.stripMetadata(entry)));
-    const scopes = new Set(entries.map((entry) => this.decodeEntry(entry).project));
-    return visibleTexts.size === 1 && scopes.size === entries.length;
+    return entries.some((entry) => !replacedEntries.has(entry) && this.decodeEntry(entry).text === content);
   }
 
   delimiterError(content) {
@@ -609,7 +552,7 @@ export class MemoryStore {
       await atomicWriteFile(filePath, content);
       const written = await this.readFileState(filePath);
       this.setEntries(target, [...new Set(written.entries)]);
-      this.fileFingerprints[filePath] = written.raw;
+      if (target !== "failure") this.refreshSnapshot();
       const finalized = { ...result, ...this.successResponse(target, result.message) };
       if (this.mutationObserver) {
         const warning = await this.mutationObserver(target, [...written.entries]);

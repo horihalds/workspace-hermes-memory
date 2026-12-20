@@ -7,3 +7,5 @@ sessions.db.corrupt-*
 .DS_Store
 reference/
 ghidra-projects/
+.deploy-key
+.deploy-key.pub

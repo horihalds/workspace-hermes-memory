@@ -78,10 +78,8 @@ export function parseSessionFile(filePath, types = []) {
     if (message) messages.push(message);
   }
   if (!sessionId || !sessionCwd || !sessionTimestamp) return null;
-  const project = sessionCwd.split(/[\\/]/).filter(Boolean).pop() ?? sessionCwd;
   return {
     id: sessionId,
-    project,
     cwd: sessionCwd,
     startedAt: sessionTimestamp,
     endedAt: null,
@@ -96,7 +94,6 @@ export function parseSessionManagerSnapshot(sessionManager, types = []) {
   const messages = entries.map((entry) => parseMessageEntry(entry, types)).filter(Boolean);
   return {
     id: header.id,
-    project: header.cwd.split(/[\\/]/).filter(Boolean).pop() ?? header.cwd,
     cwd: header.cwd,
     startedAt: header.timestamp,
     endedAt: null,
@@ -105,28 +102,7 @@ export function parseSessionManagerSnapshot(sessionManager, types = []) {
 }
 
 export function isSessionFile(filePath) {
-  const SNIFF_BYTES = 4096;
-  let fd;
-  try {
-    fd = fs.openSync(filePath, "r");
-    const buf = Buffer.alloc(SNIFF_BYTES);
-    const bytesRead = fs.readSync(fd, buf, 0, SNIFF_BYTES, 0);
-    if (bytesRead === 0) return false;
-    const text = buf.subarray(0, bytesRead).toString("utf-8").replace(/^\uFEFF/, "");
-    const newline = text.indexOf("\n");
-    const firstLine = (newline === -1 ? text : text.slice(0, newline)).trim();
-    if (!firstLine) return false;
-    try {
-      const entry = JSON.parse(firstLine);
-      return entry !== null && typeof entry === "object" && entry.type === "session";
-    } catch {
-      return newline === -1;
-    }
-  } catch {
-    return true;
-  } finally {
-    if (fd !== undefined) { try { fs.closeSync(fd); } catch { /* ignore */ } }
-  }
+  return classifySessionFile(filePath) === "session";
 }
 
 export function classifySessionFile(filePath) {
@@ -162,33 +138,48 @@ function matchesExcludePattern(name, patterns) {
   });
 }
 
-export function getSessionFiles(sessionsDir, projectDir, excludeDirs = [], sessionOnly = false) {
-  const collect = (dir, recursive) => {
-    if (!fs.existsSync(dir)) return [];
-    const out = [];
-    for (const entry of fs.readdirSync(dir)) {
-      const entryPath = path.join(dir, entry);
-      let stat;
-      try { stat = fs.statSync(entryPath); } catch { continue; }
-      if (stat.isDirectory()) {
-        if (recursive && matchesExcludePattern(entry, excludeDirs)) continue;
-        if (recursive) {
-          for (const f of fs.readdirSync(entryPath)) {
-            if (f.endsWith(".jsonl")) out.push(path.join(entryPath, f));
-          }
-        }
-      } else if (stat.isFile() && entry.endsWith(".jsonl")) {
-        out.push(entryPath);
-      }
-    }
-    return out;
-  };
-  const files = projectDir ? collect(path.join(sessionsDir, projectDir), false) : collect(sessionsDir, true);
-  return sessionOnly ? files.filter(isSessionFile) : files;
+/**
+ * Pi stores sessions under `<sessionsDir>/<encoded-cwd>/<session>.jsonl`.
+ * The directory name is derived from the workspace path by stripping a leading
+ * path separator, replacing `/`, `\\`, and `:` with `-`, and wrapping the
+ * result in `--...--`. This module is the single source of truth for that
+ * encoding; callers should use `encodeSessionDir` and
+ * `sessionDirMatchesWorkspace` instead of recreating the transformation.
+ *
+ * The encoding is lossy because literal hyphens and separators both become `-`.
+ * Prefix matching therefore errs on the side of scanning a candidate directory;
+ * every indexed/anchored session is still verified against its recorded `cwd`.
+ */
+export function encodeSessionDir(cwd) {
+  const resolvedCwd = path.resolve(cwd);
+  return `--${resolvedCwd.replace(/^[/\\]/, "").replace(/[/\\:]/g, "-")}--`;
 }
 
-export function decodeProjectDir(dirName) {
-  const cleaned = dirName.replace(/^-+|-+$/g, "");
-  const segments = cleaned.split("-");
-  return segments[segments.length - 1] ?? cleaned;
+export function sessionDirMatchesWorkspace(dirName, workspaceRoot) {
+  if (!workspaceRoot) return true;
+  const encodedRoot = encodeSessionDir(workspaceRoot);
+  if (dirName === encodedRoot) return true;
+  // Nested workspace paths append another encoded segment before the final `--`.
+  const prefix = `${encodedRoot.slice(0, -2)}-`;
+  return dirName.startsWith(prefix) && dirName.endsWith("--") && dirName.length > prefix.length + 1;
+}
+
+export function getSessionFiles(sessionsDir, excludeDirs = [], sessionOnly = false, workspaceRoot = null) {
+  if (!fs.existsSync(sessionsDir)) return [];
+  const out = [];
+  for (const entry of fs.readdirSync(sessionsDir)) {
+    const entryPath = path.join(sessionsDir, entry);
+    let stat;
+    try { stat = fs.statSync(entryPath); } catch { continue; }
+    if (stat.isDirectory()) {
+      if (matchesExcludePattern(entry, excludeDirs)) continue;
+      if (!sessionDirMatchesWorkspace(entry, workspaceRoot)) continue;
+      for (const f of fs.readdirSync(entryPath)) {
+        if (f.endsWith(".jsonl")) out.push(path.join(entryPath, f));
+      }
+    } else if (stat.isFile() && entry.endsWith(".jsonl")) {
+      out.push(entryPath);
+    }
+  }
+  return sessionOnly ? out.filter(isSessionFile) : out;
 }

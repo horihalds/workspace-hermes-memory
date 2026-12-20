@@ -147,7 +147,7 @@ function extractOperationsFromText(text) {
 }
 
 const CATEGORIES = new Set(["failure", "correction", "insight", "preference", "convention", "tool-quirk"]);
-const TARGETS = new Set(["memory", "user", "project", "failure"]);
+const TARGETS = new Set(["memory", "user", "failure"]);
 const ACTIONS = new Set(["add", "replace", "remove"]);
 
 export function parseReviewOperations(text) {
@@ -167,7 +167,7 @@ export function parseReviewOperations(text) {
   return parsed;
 }
 
-export async function applyReviewOperations(store, projectStore, operations, options = {}) {
+export async function applyReviewOperations(store, operations, options = {}) {
   if (options.requireAtomicShrink) {
     if (operations.length === 0) return { appliedCount: 0, skippedCount: 0, error: "Atomic plan requires at least one operation." };
     const target = operations[0]?.target;
@@ -177,21 +177,15 @@ export async function applyReviewOperations(store, projectStore, operations, opt
     if (options.expectedTarget && target !== options.expectedTarget) {
       return { appliedCount: 0, skippedCount: operations.length, error: `Atomic plan targeted '${target}', expected '${options.expectedTarget}'.` };
     }
-    if (target === "project" && !projectStore) {
-      return { appliedCount: 0, skippedCount: operations.length, error: "Project memory is unavailable." };
-    }
     if (options.signal?.aborted) return { appliedCount: 0, skippedCount: operations.length, aborted: true };
-    const activeStore = target === "project" ? projectStore : store;
-    const memoryTarget = target === "project" ? "memory" : target;
     const mutationOperations = operations.map((op) => ({
       action: op.action,
       content: op.content,
       oldText: op.old_text,
       category: target === "failure" ? op.category ?? "failure" : op.category,
       failureReason: op.failure_reason,
-      project: target === "failure" ? options.projectName ?? undefined : undefined,
     }));
-    const result = await activeStore.applyMutationPlan(memoryTarget, mutationOperations, {
+    const result = await store.applyMutationPlan(target, mutationOperations, {
       requireShrink: true,
       signal: options.signal,
     });
@@ -209,32 +203,27 @@ export async function applyReviewOperations(store, projectStore, operations, opt
       return { appliedCount, skippedCount, aborted: appliedCount === 0 };
     }
     const op = operations[i];
-    if (op.target === "project" && !projectStore) { skippedCount++; continue; }
-    const rawTarget = op.target;
-    const memoryTarget = rawTarget === "project" ? "memory" : rawTarget;
-    const activeStore = rawTarget === "project" ? projectStore : store;
     let result;
     switch (op.action) {
       case "add":
         if (!op.content?.trim()) { skippedCount++; continue; }
-        if (rawTarget === "failure") {
-          result = await activeStore.addFailure(op.content, {
+        if (op.target === "failure") {
+          result = await store.addFailure(op.content, {
             category: op.category ?? "failure",
             failureReason: op.failure_reason,
-            project: options.projectName ?? undefined,
             signal: options.signal,
           });
         } else {
-          result = await activeStore.add(memoryTarget, op.content, options.signal);
+          result = await store.add(op.target, op.content, options.signal);
         }
         break;
       case "replace":
         if (!op.old_text || !op.content?.trim()) { skippedCount++; continue; }
-        result = await activeStore.replace(memoryTarget, op.old_text, op.content, options.signal);
+        result = await store.replace(op.target, op.old_text, op.content, options.signal);
         break;
       case "remove":
         if (!op.old_text) { skippedCount++; continue; }
-        result = await activeStore.remove(memoryTarget, op.old_text, options.signal);
+        result = await store.remove(op.target, op.old_text, options.signal);
         break;
       default:
         skippedCount++;
@@ -246,7 +235,7 @@ export async function applyReviewOperations(store, projectStore, operations, opt
   return { appliedCount, skippedCount };
 }
 
-export async function runDirectMemoryCompletion(ctx, store, projectStore, options, projectName) {
+export async function runDirectMemoryCompletion(ctx, store, options) {
   if (options.signal?.aborted) return { ok: false, appliedCount: 0, fallbackReason: "aborted" };
   const registry = ctx?.modelRegistry;
   const models = resolveReviewModels(ctx?.model, registry, options.config);
@@ -303,11 +292,10 @@ export async function runDirectMemoryCompletion(ctx, store, projectStore, option
         }
         return { ok: true, appliedCount: 0 };
       }
-      const applied = await applyReviewOperations(store, projectStore, operations, {
+      const applied = await applyReviewOperations(store, operations, {
         requireAtomicShrink: options.requireAtomicShrink,
         expectedTarget: options.expectedTarget,
         signal: options.signal,
-        projectName,
       });
       if (options.signal?.aborted || applied.aborted) return { ok: false, appliedCount: applied.appliedCount, fallbackReason: "aborted" };
       if (applied.error) {
@@ -345,9 +333,11 @@ export function resolveChildPiModel(model) {
 export async function runSubprocessPrompt(pi, prompt, config, options = {}) {
   const timeoutMs = options.timeoutMs ?? 60_000;
   const args = ["-p", "--no-session"];
-  const model = config.llmModelOverride?.trim() || options.model?.provider && options.model?.id
-    ? (config.llmModelOverride?.trim() || `${options.model.provider}/${options.model.id}`)
+  const overrideModel = config.llmModelOverride?.trim();
+  const fallbackModel = options.model?.provider && options.model?.id
+    ? `${options.model.provider}/${options.model.id}`
     : undefined;
+  const model = overrideModel || fallbackModel;
   if (model) args.push("--model", model);
   const thinking = config.llmThinkingOverride ?? (config.llmModelOverride ? "off" : undefined);
   if (thinking) args.push("--thinking", thinking);

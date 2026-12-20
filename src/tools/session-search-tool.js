@@ -20,10 +20,10 @@ function capOutput(text) {
 
 export function registerSessionSearchTool(pi, dbManager, sessionSearchConfig = { variant: "legacy" }, options = {}) {
   if (sessionSearchConfig.variant === "anchors") {
-    registerAnchorTool(pi, options.sessionsDir ?? resolveSessionsDir(), dbManager.userMessageCustomTypes);
+    registerAnchorTool(pi, options.sessionsDir ?? resolveSessionsDir(), dbManager.userMessageCustomTypes, options);
     return;
   }
-  registerLegacyTool(pi, dbManager);
+  registerLegacyTool(pi, dbManager, options);
 }
 
 function formatAnchorOutput(searchResult) {
@@ -40,7 +40,7 @@ function formatAnchorOutput(searchResult) {
   return lines.join("\n");
 }
 
-function registerAnchorTool(pi, sessionsDir, userMessageCustomTypes) {
+function registerAnchorTool(pi, sessionsDir, userMessageCustomTypes, options = {}) {
   pi.registerTool({
     name: "session_search",
     label: "Session Search",
@@ -60,13 +60,18 @@ Returns compact JSONL line-range anchors as path:startLine-endLine.`,
         markdown: { type: "string", description: "Markdown request with optional from/to/cwd/limit fields and all/any/exclude lists." },
       },
     },
-    async execute(_id, args) {
+    async execute(_id, args, _signal, _onUpdate, ctx) {
+      if (options.bindWorkspace && ctx?.cwd) await options.bindWorkspace(ctx.cwd);
       const markdown = args.markdown;
       if (!markdown || markdown.trim().length === 0) {
         const result = { success: false, message: "markdown is required" };
         return { content: [{ type: "text", text: result.message }], details: result };
       }
-      const searchResult = searchSessionAnchors(markdown, { sessionsDir, userMessageCustomTypes });
+      const searchResult = searchSessionAnchors(markdown, {
+        sessionsDir,
+        userMessageCustomTypes,
+        workspaceRoot: dbManager.workspaceRoot,
+      });
       if (!searchResult.success) {
         const result = { success: false, message: searchResult.message ?? "Anchor session search failed." };
         return { content: [{ type: "text", text: result.message }], details: result };
@@ -80,11 +85,11 @@ Returns compact JSONL line-range anchors as path:startLine-endLine.`,
   });
 }
 
-function registerLegacyTool(pi, dbManager) {
+function registerLegacyTool(pi, dbManager, options = {}) {
   pi.registerTool({
     name: "session_search",
     label: "Session Search",
-    description: `Search across past Pi coding sessions for relevant conversation context. Returns bounded conversation snippets with session dates and project context.`,
+    description: `Search across past Pi coding sessions for relevant conversation context. Returns bounded conversation snippets with session dates from this workspace.`,
     promptSnippet: "Search past conversations for relevant context",
     promptGuidelines: [
       "Use session_search when the user asks about previous discussions or past work.",
@@ -96,13 +101,13 @@ function registerLegacyTool(pi, dbManager) {
       required: ["query"],
       properties: {
         query: { type: "string", description: "Search query. Use natural language or specific terms." },
-        project: { type: "string", description: "Filter by project name (optional)." },
         role: { type: "string", enum: ["user", "assistant"], description: "Filter by message role (optional)." },
         limit: { type: "number", description: "Maximum results to return (default: 10, min: 1, max: 20)." },
         snippetChars: { type: "number", description: `Maximum characters per result snippet (default: ${DEFAULT_SNIPPET_CHARS}, max: ${MAX_SNIPPET_CHARS}).` },
       },
     },
-    async execute(_id, args) {
+    async execute(_id, args, _signal, _onUpdate, ctx) {
+      if (options.bindWorkspace && ctx?.cwd) await options.bindWorkspace(ctx.cwd);
       const query = args.query;
       const requestedLimit = Number.isFinite(args.limit) ? Math.floor(args.limit) : 10;
       const limit = Math.min(Math.max(requestedLimit, 1), 20);
@@ -116,7 +121,7 @@ function registerLegacyTool(pi, dbManager) {
         const result = { success: false, message: "No sessions indexed yet. Run /memory-index-sessions to import past sessions." };
         return { content: [{ type: "text", text: result.message }], details: result };
       }
-      const results = searchSessions(dbManager, query, { project: args.project, role: args.role, limit });
+      const results = searchSessions(dbManager, query, { role: args.role, limit });
       if (results.length === 0) {
         const output = capOutput("No results found. Try a different search term or broader query.");
         return { content: [{ type: "text", text: output.text }], details: { success: true, count: 0, message: output.text } };
@@ -127,7 +132,7 @@ function registerLegacyTool(pi, dbManager) {
         const date = new Date(r.timestamp).toLocaleDateString("en-US", { year: "numeric", month: "short", day: "numeric" });
         const snippet = truncateSnippet(r.snippet, snippetChars);
         if (snippet.truncated) truncatedCount++;
-        blocks.push(["---", `📅 ${date} | 📁 ${r.project} | ${r.role === "user" ? "👤 User" : "🤖 Assistant"}`, snippet.text].join("\n"));
+        blocks.push(["---", `📅 ${date} | ${r.role === "user" ? "👤 User" : "🤖 Assistant"}`, snippet.text].join("\n"));
       }
       const output = capOutput(blocks.join("\n\n").trim());
       return {

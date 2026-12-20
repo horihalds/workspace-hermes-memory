@@ -1,22 +1,14 @@
 import { searchMemories, getMemoryStats, recordSearchHits } from "../store/sqlite-memory-store.js";
 
-function mutationTarget(entry) {
-  return entry.target === "memory" && entry.project ? "project" : entry.target;
-}
-
-function scopeLabel(project) {
-  return project ? `project:${encodeURIComponent(project)}` : "global";
-}
-
 export function registerMemorySearchTool(pi, dbManager, options = {}) {
   pi.registerTool({
     name: "memory_search",
     label: "Memory Search",
-    description: `Search extended memory store for relevant entries. Returns matching memory entries with their mutation target, scope, and dates. The displayed target is the value required by memory_replace and memory_remove.`,
-    promptSnippet: "Search extended memory store (unlimited capacity)",
+    description: `Search this workspace's knowledge base for relevant memories. Returns matching entries with their mutation target, category, and dates. The displayed target is the value required by memory_replace and memory_remove.`,
+    promptSnippet: "Search the workspace knowledge base",
     promptGuidelines: [
       "Use memory_search when you need context beyond what is in the system prompt.",
-      "Use memory_search to find project-specific memories or user preferences.",
+      "Use memory_search to find workspace conventions, user preferences, or past lessons.",
       "Use memory_search with category filter to find specific types of memories.",
     ],
     parameters: {
@@ -25,15 +17,14 @@ export function registerMemorySearchTool(pi, dbManager, options = {}) {
       required: ["query"],
       properties: {
         query: { type: "string", description: "Search query. Use natural language or specific terms." },
-        project: { type: "string", description: "Filter by project name. Pass null for global memories only." },
-        target: { type: "string", enum: ["memory", "user", "failure", "project"], description: "Filter by target type." },
+        target: { type: "string", enum: ["memory", "user", "failure"], description: "Filter by target type." },
         category: { type: "string", enum: ["failure", "correction", "insight", "preference", "convention", "tool-quirk"], description: "Filter by memory category." },
         limit: { type: "number", description: "Maximum results to return (default: 10, max: 20)." },
       },
     },
-    async execute(_id, args) {
+    async execute(_id, args, _signal, _onUpdate, ctx) {
+      if (options.bindWorkspace && ctx?.cwd) await options.bindWorkspace(ctx.cwd);
       const query = args.query;
-      const project = args.project === null ? null : args.project;
       const target = args.target;
       const category = args.category;
       const limit = Math.min(Math.max(1, Math.floor(args.limit || 10)), 20);
@@ -43,10 +34,10 @@ export function registerMemorySearchTool(pi, dbManager, options = {}) {
       }
       const stats = getMemoryStats(dbManager);
       if (stats.total === 0) {
-        const result = { success: false, message: "No memories in extended store yet. Use memory_add to store memories." };
+        const result = { success: false, message: "No memories saved yet. Use memory_add to store workspace knowledge." };
         return { content: [{ type: "text", text: result.message }], details: result };
       }
-      const results = searchMemories(dbManager, query, { project, target, category, limit });
+      const results = searchMemories(dbManager, query, { target, category, limit });
       if (results.length === 0) {
         const result = { success: true, count: 0, message: `No memories found matching "${query}". Try a different search term or broader query.` };
         return { content: [{ type: "text", text: result.message }], details: result };
@@ -56,12 +47,11 @@ export function registerMemorySearchTool(pi, dbManager, options = {}) {
       }
       let output = `Found ${results.length} memories matching "${query}":\n\n`;
       for (const entry of results) {
-        const mutationTargetValue = mutationTarget(entry);
-        const projectLabel = `scope=${scopeLabel(entry.project)}`;
+        const mutationTargetValue = entry.target;
         const mutationTargetLabel = `[target=${mutationTargetValue}]`;
         const targetLabel = entry.target === "user" ? "👤" : entry.target === "failure" ? "⚠️" : "🧠";
         const categoryLabel = entry.category ? ` [${entry.category}]` : "";
-        output += `${targetLabel} ${projectLabel} ${mutationTargetLabel}${categoryLabel} ${entry.content}\n`;
+        output += `${targetLabel} ${mutationTargetLabel}${categoryLabel} ${entry.content}\n`;
         output += `   Created: ${entry.created} | Last used: ${entry.lastReferenced}\n\n`;
       }
       const text = output.trim();
