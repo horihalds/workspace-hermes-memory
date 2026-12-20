@@ -917,7 +917,7 @@ export function registerLearnMemoryCommand(pi) {
         "",
         "  Stores: MEMORY.md (agent notes), USER.md (profile), failures.md (lessons),",
         "  project MEMORY.md, standing instructions, procedural skills.",
-        "  The SQLite database (sessions.db) always lives in the workspace root.",
+        "  The SQLite database (memory/memory.sqlite) always lives in the workspace root.",
         "",
         "  Tools: memory_add, memory_replace, memory_remove, memory_search,",
         "  session_search, skill_manage.",

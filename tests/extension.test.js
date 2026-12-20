@@ -24,7 +24,7 @@ function createMockPi() {
 }
 
 describe("extension lifecycle", () => {
-  it("registers tools/commands and stores the database in the workspace root", async () => {
+  it("registers tools/commands and stores the database in the workspace memory subdir", async () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "whm-ext-"));
     const ws = path.join(dir, "workspace");
     const agent = path.join(dir, "agent");
@@ -59,7 +59,7 @@ describe("extension lifecycle", () => {
 
     const added = await tools.get("memory_add").execute("id1", { target: "memory", content: "workspace root database rule" }, undefined, undefined, ctx);
     assert.match(added.content[0].text, /"success":true/);
-    assert.equal(fs.existsSync(path.join(ws, "sessions.db")), true);
+    assert.equal(fs.existsSync(path.join(ws, "memory", "memory.sqlite")), true);
     assert.equal(fs.existsSync(path.join(agent, "sessions.db")), false);
 
     const search = await tools.get("memory_search").execute("id2", { query: "database rule" }, undefined, undefined, ctx);
@@ -73,7 +73,7 @@ describe("extension lifecycle", () => {
     assert.match(options.appendSystemPrompt, /standing-instructions/);
 
     await emit("session_shutdown", { reason: "exit" }, ctx);
-    assert.equal(fs.existsSync(path.join(ws, "sessions.db")), true);
+    assert.equal(fs.existsSync(path.join(ws, "memory", "memory.sqlite")), true);
     assert.ok(notifications.length > 0);
     if (previous === undefined) delete process.env.PI_CODING_AGENT_DIR;
     else process.env.PI_CODING_AGENT_DIR = previous;

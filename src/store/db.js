@@ -3,7 +3,7 @@ import * as path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { SCHEMA_SQL } from "./schema.js";
 import { DATABASE_CLOSED_MESSAGE, DATABASE_FILENAME } from "../constants.js";
-import { resolveDatabasePath } from "../paths.js";
+import { resolveDatabasePath, resolveWorkspaceRoot } from "../paths.js";
 
 export { DATABASE_CLOSED_MESSAGE };
 
@@ -31,7 +31,7 @@ export function isDatabaseCorruptionError(error) {
 /**
  * DatabaseManager owns one SQLite connection for a workspace.
  *
- * By design the database file always lives at `<workspaceRoot>/sessions.db`,
+ * By design the database file always lives at `<workspaceRoot>/memory/memory.sqlite`,
  * never under the Pi agent directory. Pass a workspace directory (or cwd) to
  * the constructor; the workspace root is resolved to its Git top-level folder
  * when inside a repository.
@@ -50,6 +50,7 @@ export class DatabaseManager {
     this.dbPath = opts.databasePath
       ? path.resolve(opts.databasePath)
       : resolveDatabasePath(workspaceDir, opts.databaseFilename ?? DATABASE_FILENAME);
+    this.workspaceRootDir = resolveWorkspaceRoot(workspaceDir);
     this.db = null;
     this.closed = false;
     this.openGuard = null;
@@ -84,11 +85,12 @@ export class DatabaseManager {
     }
     this.closed = false;
     this.dbPath = nextPath;
+    this.workspaceRootDir = resolveWorkspaceRoot(workspaceDir);
     return this.dbPath;
   }
 
   get workspaceRoot() {
-    return path.dirname(this.dbPath);
+    return this.workspaceRootDir;
   }
 
   getDb() {

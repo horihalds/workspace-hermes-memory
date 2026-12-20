@@ -1,7 +1,7 @@
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { DATABASE_FILENAME, DEFAULT_PROJECTS_MEMORY_DIR } from "./constants.js";
+import { DATABASE_DIR, DATABASE_FILENAME, DEFAULT_PROJECTS_MEMORY_DIR } from "./constants.js";
 
 export function expandHome(input) {
   if (input === "~") return os.homedir();
@@ -24,7 +24,8 @@ export const AGENT_ROOT = resolveAgentRoot();
  * The workspace root is the nearest ancestor carrying a `.git` entry (file or
  * directory, so linked worktrees stay at their own checkout), or the directory
  * itself when outside Git. The SQLite database always lives directly in this
- * root — never in the Pi agent directory.
+ * root — never in the Pi agent directory. The database file itself lives in
+ * the `<workspaceRoot>/memory/` subdirectory.
  */
 export function resolveWorkspaceRoot(cwd = process.cwd()) {
   let current = path.resolve(cwd || process.cwd());
@@ -49,10 +50,10 @@ export function resolveWorkspaceRoot(cwd = process.cwd()) {
 }
 
 /**
- * Workspace database path: `<workspaceRoot>/sessions.db`.
+ * Workspace database path: `<workspaceRoot>/memory/memory.sqlite`.
  */
 export function resolveDatabasePath(cwd = process.cwd(), filename = DATABASE_FILENAME) {
-  return path.join(resolveWorkspaceRoot(cwd), filename);
+  return path.join(resolveWorkspaceRoot(cwd), DATABASE_DIR, filename);
 }
 
 export function normalizeConfiguredMemoryDir(input, agentRoot = AGENT_ROOT) {

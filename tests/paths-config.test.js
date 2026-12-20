@@ -58,25 +58,25 @@ describe("config loading", () => {
 });
 
 describe("workspace root database placement", () => {
-  it("places sessions.db in the workspace root, not the Pi directory", () => {
+  it("places memory.sqlite in the workspace memory subdir, not the Pi directory", () => {
     const dir = tmp("whm-ws-");
     const ws = path.join(dir, "repo");
     const nested = path.join(ws, "packages", "app");
     fs.mkdirSync(path.join(ws, ".git"), { recursive: true });
     fs.mkdirSync(nested, { recursive: true });
     assert.equal(resolveWorkspaceRoot(nested), ws);
-    assert.equal(resolveDatabasePath(nested), path.join(ws, "sessions.db"));
+    assert.equal(resolveDatabasePath(nested), path.join(ws, "memory", "memory.sqlite"));
     const db = new DatabaseManager(nested);
-    assert.equal(db.getDatabasePath(), path.join(ws, "sessions.db"));
+    assert.equal(db.getDatabasePath(), path.join(ws, "memory", "memory.sqlite"));
     db.getDb();
-    assert.equal(fs.existsSync(path.join(ws, "sessions.db")), true);
+    assert.equal(fs.existsSync(path.join(ws, "memory", "memory.sqlite")), true);
     db.close();
     fs.rmSync(dir, { recursive: true, force: true });
   });
 
   it("uses cwd as workspace root outside Git", () => {
     const dir = tmp("whm-ws-");
-    assert.equal(resolveDatabasePath(dir), path.join(fs.realpathSync(dir), "sessions.db"));
+    assert.equal(resolveDatabasePath(dir), path.join(fs.realpathSync(dir), "memory", "memory.sqlite"));
     fs.rmSync(dir, { recursive: true, force: true });
   });
 });

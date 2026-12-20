@@ -1,6 +1,6 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
-import { ENTRY_DELIMITER, MEMORY_FILE, USER_FILE, FAILURE_FILE, DATABASE_FILENAME } from "./constants.js";
+import { ENTRY_DELIMITER, MEMORY_FILE, USER_FILE, FAILURE_FILE, DATABASE_DIR, DATABASE_FILENAME, LEGACY_DATABASE_FILENAME } from "./constants.js";
 import {
   reconcileMarkdownFailureScopes,
   reconcileMarkdownMemoryScope,
@@ -130,17 +130,23 @@ export function migrateLegacyMarkdownFiles(legacyDir, globalDir) {
 }
 
 /**
- * Move a legacy sessions.db generation from the Pi agent directory into the
- * workspace root, so the database always lives in the workspace. Only runs
- * when the workspace database does not already exist.
+ * Move a legacy sessions.db generation into `<workspaceRoot>/memory/memory.sqlite`,
+ * so the database always lives in the workspace. Handles two legacy locations:
+ * the old workspace-root `sessions.db` and the Pi agent directory. Only runs
+ * when the current database does not already exist.
  */
 export function migrateLegacyDatabase(legacyDir, workspaceRoot) {
-  if (!legacyDir || !workspaceRoot) return false;
-  const target = path.join(workspaceRoot, DATABASE_FILENAME);
-  const source = path.join(legacyDir, DATABASE_FILENAME);
-  if (fs.existsSync(target) || !fs.existsSync(source)) return false;
+  if (!workspaceRoot) return false;
+  const target = path.join(workspaceRoot, DATABASE_DIR, DATABASE_FILENAME);
+  if (fs.existsSync(target)) return false;
+  const sources = [
+    path.join(workspaceRoot, LEGACY_DATABASE_FILENAME),
+    ...(legacyDir ? [path.join(legacyDir, LEGACY_DATABASE_FILENAME), path.join(legacyDir, DATABASE_FILENAME)] : []),
+  ];
+  const source = sources.find((candidate) => fs.existsSync(candidate));
+  if (!source) return false;
   try {
-    fs.mkdirSync(workspaceRoot, { recursive: true });
+    fs.mkdirSync(path.dirname(target), { recursive: true });
     for (const suffix of ["", "-wal", "-shm"]) {
       const from = source + suffix;
       if (fs.existsSync(from)) {

@@ -6,20 +6,21 @@ memory, searches past sessions with SQLite FTS5, manages procedural skills, and
 runs the same learning loop (background review, correction capture, session
 flush, consolidation) — without Effect, `stream-json`, or `strip-ansi`.
 
-## Key difference: the database lives in the workspace root
+## Key difference: the database lives in the workspace
 
-The SQLite database is **always** stored at the root of the active workspace:
+The SQLite database is **always** stored under a `memory` subdirectory of the
+active workspace root:
 
 ```text
-<workspaceRoot>/sessions.db
+<workspaceRoot>/memory/memory.sqlite
 ```
 
 `workspaceRoot` is the nearest ancestor containing a `.git` entry (file or
 directory, so linked worktrees stay isolated) or the current working directory
 outside Git. The database is never created under `~/.pi/agent/` (or
 `$PI_CODING_AGENT_DIR`). A legacy `sessions.db` found in the old Pi extension
-directory is moved into the workspace root on first use when the workspace
-database does not already exist.
+directory (or at the old workspace-root location) is moved to
+`memory/memory.sqlite` on first use when the database does not already exist.
 
 Markdown memory files, configuration, standing instructions, and global skills
 stay under the Pi agent root (default `~/.pi/agent`), matching the reference
@@ -106,7 +107,7 @@ import {
 } from "./src/index.js";
 
 const db = new DatabaseManager(process.cwd());
-// db.getDatabasePath() === "<workspaceRoot>/sessions.db"
+// db.getDatabasePath() === "<workspaceRoot>/memory/memory.sqlite"
 ```
 
 Key modules are also exported from `package.json` (`./config`, `./paths`,

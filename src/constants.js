@@ -6,7 +6,9 @@
 export const ENTRY_DELIMITER = "\n§\n";
 export const DEFAULT_PROJECTS_MEMORY_DIR = "projects-memory";
 export const DATABASE_CLOSED_MESSAGE = "Memory session has shut down";
-export const DATABASE_FILENAME = "sessions.db";
+export const DATABASE_DIR = "memory";
+export const DATABASE_FILENAME = "memory.sqlite";
+export const LEGACY_DATABASE_FILENAME = "sessions.db";
 
 export const DEFAULT_MEMORY_CHAR_LIMIT = 5000;
 export const DEFAULT_USER_CHAR_LIMIT = 5000;

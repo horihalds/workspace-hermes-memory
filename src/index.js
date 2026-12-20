@@ -3,7 +3,7 @@
  *
  * Reimplements the pi-hermes-memory feature set with zero runtime
  * dependencies and one deliberate storage change: the SQLite database always
- * lives at `<workspaceRoot>/sessions.db` (the root of the active workspace /
+ * lives at `<workspaceRoot>/memory/memory.sqlite` (the root of the active workspace /
  * Git checkout), never in the Pi agent directory.
  */
 import * as path from "node:path";
@@ -236,7 +236,7 @@ export default function registerWorkspaceHermesMemory(pi) {
   const bindFromCtx = async (ctx) => {
     if (ctx?.cwd) {
       const nextRoot = resolveWorkspaceRoot(ctx.cwd);
-      if (nextRoot !== path.dirname(dbManager.getDatabasePath())) {
+      if (nextRoot !== dbManager.workspaceRoot) {
         dbManager.setWorkspace(ctx.cwd);
         initialized = false;
       }
