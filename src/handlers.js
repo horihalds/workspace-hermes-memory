@@ -40,7 +40,7 @@ import { resolveMemoryPolicyPrompt } from "./prompt-context.js";
 import { getMemoryUsageSignals } from "./store/sqlite-memory-store.js";
 import { indexAllSessionsAsync, getSessionStats, retentionCutoffMs } from "./store/session-indexer.js";
 import { syncMarkdownMemoriesToSqlite } from "./maintenance.js";
-import { resolveProjectsRoot, resolveSessionsDir } from "./paths.js";
+import { resolveProjectsRoot, resolveSessionsDir, resolveWorkspaceMemoryDir } from "./paths.js";
 import { detectProject } from "./project.js";
 
 function resolveRef(ref) {
@@ -728,7 +728,10 @@ export function registerSwitchProjectCommand(pi, config = {}) {
   pi.registerCommand("memory-switch-project", {
     description: "List available project memories and their entry counts",
     handler: async (_args, ctx) => {
-      const projectsDir = resolveProjectsRoot(config.projectsMemoryDir ?? "projects-memory");
+      const projectsDir = resolveProjectsRoot(
+        config.projectsMemoryDir ?? "projects-memory",
+        resolveWorkspaceMemoryDir(ctx?.cwd ?? process.cwd()),
+      );
       let projects = [];
       try {
         const entries = await fs.readdir(projectsDir, { withFileTypes: true });
@@ -795,7 +798,11 @@ export function registerSyncMarkdownCommand(pi, dbManager, globalDir, projectsMe
     handler: async (_args, ctx) => {
       notify(ctx, "🔄 Reconciling the SQLite search mirror with Markdown memories...", "info");
       try {
-        const counters = await syncMarkdownMemoriesToSqlite(dbManager, globalDir, projectsMemoryDir, agentRoot, { force: true });
+        const currentGlobalDir = typeof globalDir === "function"
+          ? globalDir(ctx?.cwd ?? process.cwd())
+          : (ctx?.cwd ? resolveWorkspaceMemoryDir(ctx.cwd) : globalDir);
+        const storageRoot = typeof globalDir === "function" ? currentGlobalDir : (agentRoot ?? currentGlobalDir);
+        const counters = await syncMarkdownMemoriesToSqlite(dbManager, currentGlobalDir, projectsMemoryDir, storageRoot, { force: true });
         const lines = [
           "", "✅ Markdown → SQLite sync complete!", "", "📊 Results:",
           `├─ Files scanned: ${counters.filesScanned}`,

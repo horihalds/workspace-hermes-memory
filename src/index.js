@@ -2,9 +2,10 @@
  * Workspace Hermes Memory — standalone Pi extension.
  *
  * Reimplements the pi-hermes-memory feature set with zero runtime
- * dependencies and one deliberate storage change: the SQLite database always
- * lives at `<workspaceRoot>/memory/memory.sqlite` (the root of the active workspace /
- * Git checkout), never in the Pi agent directory.
+ * dependencies and one deliberate storage change: every memory artifact
+ * (SQLite database, Markdown memory files, standing instructions, skills, and
+ * project memory) lives under `<workspaceRoot>/memory/` (the root of the active
+ * workspace / Git checkout), never in the Pi agent directory.
  */
 import * as path from "node:path";
 import * as fs from "node:fs";
@@ -14,6 +15,7 @@ import {
   resolveGlobalMemoryDir,
   resolveProjectsRoot,
   resolveSessionsDir,
+  resolveWorkspaceMemoryDir,
   resolveWorkspaceRoot,
 } from "./paths.js";
 import { MemoryStore } from "./store/memory-store.js";
@@ -22,7 +24,7 @@ import { SkillStore } from "./store/skill-store.js";
 import { StandingInstructions } from "./store/standing-instructions.js";
 import { buildPromptContext } from "./prompt-context.js";
 import { detectProject, detectProjectSkills } from "./project.js";
-import { migrateLegacyDatabase, migrateLegacyMarkdownFiles, migrateThenSyncMarkdownMemories } from "./maintenance.js";
+import { migrateLegacyDatabase, migrateThenSyncMarkdownMemories } from "./maintenance.js";
 import { pruneOldSessions, indexLiveSession, indexSessionFromFile, getSessionStats } from "./store/session-indexer.js";
 import { indexAllSessionsAsync, retentionCutoffMs } from "./store/session-indexer.js";
 import { registerMemoryTool } from "./tools/memory-tool.js";
@@ -56,8 +58,8 @@ function isMemoryChildProcess(env = process.env) {
   return env.PI_HERMES_MEMORY_CHILD === "1";
 }
 
-export function resolveProjectSkillDiscovery(skillStore, projectsMemoryDir, cwd, location = "home", trusted = false) {
-  const detected = detectProjectSkills(projectsMemoryDir, cwd);
+export function resolveProjectSkillDiscovery(skillStore, projectsMemoryDir, cwd, location = "home", trusted = false, storageRoot) {
+  const detected = detectProjectSkills(projectsMemoryDir, cwd, storageRoot);
   const repoSkillsDir = location === "repo" ? detected.repoSkillsDir : null;
   const projectRoots = [];
   if (repoSkillsDir) projectRoots.push(repoSkillsDir);
@@ -66,7 +68,7 @@ export function resolveProjectSkillDiscovery(skillStore, projectsMemoryDir, cwd,
   const readDirs = projectRoots.slice(1);
   const rootLabels = {};
   if (repoSkillsDir) rootLabels[path.resolve(repoSkillsDir)] = "the repo's .agents/skills root";
-  if (detected.skillsDir) rootLabels[path.resolve(detected.skillsDir)] = "the home projects-memory store";
+  if (detected.skillsDir) rootLabels[path.resolve(detected.skillsDir)] = "the workspace memory projects store";
   skillStore.setProjectContext(detected.name, writeDir, readDirs, {
     rootLabels,
     createWriteRootOnStart: !repoSkillsDir,
@@ -81,27 +83,24 @@ export default function registerWorkspaceHermesMemory(pi) {
   if (!pi || typeof pi.on !== "function") return;
   const config = loadConfig();
   const agentRoot = AGENT_ROOT;
-  const legacyGlobalDir = path.join(agentRoot, "memory");
-  const globalDir = resolveGlobalMemoryDir(config, agentRoot);
-  const shouldMigrateLegacy = !config.memoryDir || path.resolve(config.memoryDir) === path.resolve(legacyGlobalDir);
   const sessionsDir = resolveSessionsDir(agentRoot);
+
+  let workspaceRoot = resolveWorkspaceRoot(process.cwd());
+  let globalDir = resolveWorkspaceMemoryDir(process.cwd());
 
   const store = new MemoryStore({ ...config, memoryDir: globalDir });
   const standingStore = config.standingInstructionsEnabled !== false
-    ? new StandingInstructions(
-        path.join(globalDir, STANDING_FILE), undefined, undefined,
-        shouldMigrateLegacy ? path.join(legacyGlobalDir, STANDING_FILE) : undefined,
-      )
+    ? new StandingInstructions(path.join(globalDir, STANDING_FILE))
     : null;
 
   const skillStore = new SkillStore({
     agentRoot,
-    lockBaseDir: agentRoot,
+    memoryDir: globalDir,
     globalSkillsDir: path.join(globalDir, "skills"),
     piGlobalSkillsDir: path.join(agentRoot, "skills"),
     projectSkillsDir: null,
     projectName: null,
-    legacySkillsDir: path.join(legacyGlobalDir, "skills"),
+    legacySkillsDir: path.join(globalDir, "legacy-skills"),
     migrationSentinelPath: path.join(globalDir, ".skills-migrated-to-extension-storage"),
   });
 
@@ -118,9 +117,29 @@ export default function registerWorkspaceHermesMemory(pi) {
   const projectStoreRef = () => projectStore;
   const projectNameRef = () => projectName;
 
+  const bindWorkspacePaths = (cwd) => {
+    if (!cwd) return false;
+    const nextWorkspaceRoot = resolveWorkspaceRoot(cwd);
+    const nextGlobalDir = resolveWorkspaceMemoryDir(cwd);
+    if (nextWorkspaceRoot === workspaceRoot && nextGlobalDir === globalDir) return false;
+    workspaceRoot = nextWorkspaceRoot;
+    globalDir = nextGlobalDir;
+    store.config.memoryDir = globalDir;
+    if (standingStore) {
+      standingStore.filePath = path.join(globalDir, STANDING_FILE);
+      standingStore.legacyFilePath = undefined;
+      standingStore.loaded = false;
+    }
+    skillStore.globalSkillsDir = path.join(globalDir, "skills");
+    skillStore.legacySkillsDir = path.join(globalDir, "legacy-skills");
+    skillStore.migrationSentinelPath = path.join(globalDir, ".skills-migrated-to-extension-storage");
+    initialized = false;
+    return true;
+  };
+
   const bindProjectFromCwd = async (cwd) => {
     if (!cwd) return;
-    const next = detectProject(config.projectsMemoryDir, cwd, agentRoot);
+    const next = detectProject(config.projectsMemoryDir, cwd, globalDir);
     const nextMemoryDir = next.memoryDir ?? null;
     if (nextMemoryDir !== projectMemoryDir) {
       projectMemoryDir = nextMemoryDir;
@@ -143,7 +162,9 @@ export default function registerWorkspaceHermesMemory(pi) {
   };
 
   const refreshSkillProjectContext = (cwd, trusted = true) => {
-    const discovered = resolveProjectSkillDiscovery(skillStore, config.projectsMemoryDir, cwd, config.projectSkillsLocation, trusted);
+    const discovered = resolveProjectSkillDiscovery(
+      skillStore, config.projectsMemoryDir, cwd, config.projectSkillsLocation, trusted, globalDir,
+    );
     return discovered;
   };
 
@@ -180,11 +201,8 @@ export default function registerWorkspaceHermesMemory(pi) {
     if (initializing) return initializing;
     initializing = (async () => {
       const cwd = ctx?.cwd ?? process.cwd();
-      const workspaceRoot = resolveWorkspaceRoot(cwd);
-      if (shouldMigrateLegacy) {
-        migrateLegacyMarkdownFiles(legacyGlobalDir, globalDir);
-        migrateLegacyDatabase(globalDir, workspaceRoot);
-      }
+      bindWorkspacePaths(cwd);
+      migrateLegacyDatabase(null, workspaceRoot);
       dbManager.setWorkspace(cwd);
       dbManager.setOpenGuard(() => {
         if (databaseClosed) throw new Error(DATABASE_CLOSED_MESSAGE);
@@ -194,10 +212,10 @@ export default function registerWorkspaceHermesMemory(pi) {
       try {
         await migrateThenSyncMarkdownMemories(
           dbManager,
-          shouldMigrateLegacy ? legacyGlobalDir : null,
+          null,
           globalDir,
           config.projectsMemoryDir,
-          agentRoot,
+          globalDir,
           { onlyProjects: projectName ? [projectName] : [] },
         );
       } catch (error) {
@@ -235,11 +253,8 @@ export default function registerWorkspaceHermesMemory(pi) {
 
   const bindFromCtx = async (ctx) => {
     if (ctx?.cwd) {
-      const nextRoot = resolveWorkspaceRoot(ctx.cwd);
-      if (nextRoot !== dbManager.workspaceRoot) {
-        dbManager.setWorkspace(ctx.cwd);
-        initialized = false;
-      }
+      bindWorkspacePaths(ctx.cwd);
+      dbManager.setWorkspace(ctx.cwd);
       await ensureReady(ctx);
       await bindProjectFromCwd(ctx.cwd);
     }
@@ -248,6 +263,7 @@ export default function registerWorkspaceHermesMemory(pi) {
   // ── session lifecycle ──────────────────────────────────────────────
   pi.on("session_start", async (_event, ctx) => {
     sessionContext = ctx;
+    if (ctx?.cwd) bindWorkspacePaths(ctx.cwd);
     const lazy = config.lazyInitialization === true && config.memoryMode === "policy-only";
     if (standingStore) await standingStore.load();
     if (!lazy) await ensureReady(ctx);
@@ -261,13 +277,14 @@ export default function registerWorkspaceHermesMemory(pi) {
   if (config.skillsEnabled) {
     pi.on("resources_discover", async (event, ctx) => {
       const discovered = resolveProjectSkillDiscovery(
-        skillStore, config.projectsMemoryDir, event?.cwd, config.projectSkillsLocation, isProjectTrusted(ctx),
+        skillStore, config.projectsMemoryDir, event?.cwd, config.projectSkillsLocation, isProjectTrusted(ctx), globalDir,
       );
       return { skillPaths: discovered.skillPaths };
     });
   }
 
   pi.on("before_agent_start", async (event, ctx) => {
+    if (ctx?.cwd) bindWorkspacePaths(ctx.cwd);
     if (ctx?.cwd && !initialized && config.memoryMode !== "policy-only") await ensureReady(ctx);
     const promptContext = await buildPromptContext(
       config, store, projectStoreRef(), projectNameRef(), standingStore, isMemoryChildProcess(),
@@ -300,7 +317,7 @@ export default function registerWorkspaceHermesMemory(pi) {
   registerInterviewCommand(pi, store);
   registerSwitchProjectCommand(pi, config);
   registerLearnMemoryCommand(pi);
-  registerSyncMarkdownCommand(pi, dbManager, globalDir, config.projectsMemoryDir, agentRoot);
+  registerSyncMarkdownCommand(pi, dbManager, (cwd) => resolveWorkspaceMemoryDir(cwd ?? process.cwd()), config.projectsMemoryDir);
   registerPreviewContextCommand(pi, store, projectStoreRef, projectNameRef, config, standingStore);
   if (standingStore) registerStandingPinCommand(pi, standingStore);
   registerSessionSearchTool(pi, dbManager, config.sessionSearch ?? { variant: "legacy" }, { sessionsDir });
@@ -355,6 +372,7 @@ export {
   detectProject,
   detectProjectSkills,
   resolveWorkspaceRoot,
+  resolveWorkspaceMemoryDir,
   resolveProjectsRoot,
   resolveSessionsDir,
   getSessionStats,

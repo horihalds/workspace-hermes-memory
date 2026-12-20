@@ -50,10 +50,20 @@ export function resolveWorkspaceRoot(cwd = process.cwd()) {
 }
 
 /**
+ * Workspace memory directory: `<workspaceRoot>/memory`.
+ *
+ * Every memory artifact (SQLite database, Markdown stores, skills, project
+ * memory, configuration) lives in this directory, never in the Pi agent root.
+ */
+export function resolveWorkspaceMemoryDir(cwd = process.cwd()) {
+  return path.join(resolveWorkspaceRoot(cwd), DATABASE_DIR);
+}
+
+/**
  * Workspace database path: `<workspaceRoot>/memory/memory.sqlite`.
  */
 export function resolveDatabasePath(cwd = process.cwd(), filename = DATABASE_FILENAME) {
-  return path.join(resolveWorkspaceRoot(cwd), DATABASE_DIR, filename);
+  return path.join(resolveWorkspaceMemoryDir(cwd), filename);
 }
 
 export function normalizeConfiguredMemoryDir(input, agentRoot = AGENT_ROOT) {
@@ -98,12 +108,8 @@ export function resolveProjectsRoot(projectsMemoryDir = DEFAULT_PROJECTS_MEMORY_
   return path.join(agentRoot, normalized);
 }
 
-export function resolveGlobalMemoryDir(config, agentRoot = AGENT_ROOT) {
-  const legacy = path.join(agentRoot, "memory");
-  const configured = config.memoryDir?.trim();
-  const pointsToLegacy = configured ? path.resolve(configured) === path.resolve(legacy) : false;
-  if (!configured || pointsToLegacy) return path.join(agentRoot, "pi-hermes-memory");
-  return configured;
+export function resolveGlobalMemoryDir(_config, cwd = process.cwd()) {
+  return resolveWorkspaceMemoryDir(cwd);
 }
 
 export function resolveSessionsDir(agentRoot = AGENT_ROOT) {

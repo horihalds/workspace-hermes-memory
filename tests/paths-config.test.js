@@ -4,7 +4,7 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { loadConfig } from "../src/config.js";
-import { resolveDatabasePath, resolveWorkspaceRoot } from "../src/paths.js";
+import { resolveDatabasePath, resolveWorkspaceMemoryDir, resolveWorkspaceRoot } from "../src/paths.js";
 import { DatabaseManager } from "../src/store/db.js";
 
 function tmp(prefix) {
@@ -65,6 +65,7 @@ describe("workspace root database placement", () => {
     fs.mkdirSync(path.join(ws, ".git"), { recursive: true });
     fs.mkdirSync(nested, { recursive: true });
     assert.equal(resolveWorkspaceRoot(nested), ws);
+    assert.equal(resolveWorkspaceMemoryDir(nested), path.join(ws, "memory"));
     assert.equal(resolveDatabasePath(nested), path.join(ws, "memory", "memory.sqlite"));
     const db = new DatabaseManager(nested);
     assert.equal(db.getDatabasePath(), path.join(ws, "memory", "memory.sqlite"));

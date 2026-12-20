@@ -3,9 +3,10 @@
  * metadata comments, atomic writes, content scanning, and optional overflow
  * consolidation / FIFO eviction.
  *
- * Storage files live in the configured memory directory (Pi agent root by
- * default). The SQLite search mirror lives in the workspace root database;
- * synchronization is handled by the mutation observer and tool layer.
+ * Storage files live in the configured memory directory (the workspace
+ * `memory/` subdirectory by default). The SQLite search mirror lives in the
+ * same workspace memory directory; synchronization is handled by the mutation
+ * observer and tool layer.
  */
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
@@ -23,7 +24,7 @@ import {
   USER_FILE,
   FAILURE_FILE,
 } from "../constants.js";
-import { AGENT_ROOT } from "../paths.js";
+import { resolveWorkspaceMemoryDir } from "../paths.js";
 import { fenceMemoryContext } from "../prompt-context.js";
 
 function today() {
@@ -56,7 +57,7 @@ export class MemoryStore {
   }
 
   get memoryDir() {
-    return this.config.memoryDir ?? path.join(AGENT_ROOT, "pi-hermes-memory");
+    return this.config.memoryDir ?? resolveWorkspaceMemoryDir();
   }
 
   pathFor(target) {

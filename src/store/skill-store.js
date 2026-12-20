@@ -1,8 +1,8 @@
 /**
  * SkillStore — procedural memory as Pi-native SKILL.md files.
  *
- * Global skills:  <globalDir>/skills/<slug>/SKILL.md
- * Project skills: <projectsMemoryDir>/<project>/skills/<slug>/SKILL.md
+ * Global skills:  <workspaceRoot>/memory/skills/<slug>/SKILL.md
+ * Project skills: <workspaceRoot>/memory/projects-memory/<project>/skills/<slug>/SKILL.md
  * Repo mode:      <worktreeTop>/.agents/skills/<slug>/SKILL.md (trusted only)
  */
 import * as fs from "node:fs/promises";
@@ -13,7 +13,7 @@ import {
   buildSkillId, exists, formatFrontmatter, jaccardSimilarity, parseFrontmatter,
   parseSkillId, rewriteFrontmatter, slugify, today, tokenizeForSimilarity,
 } from "./skill-utils.js";
-import { AGENT_ROOT } from "../paths.js";
+import { AGENT_ROOT, resolveWorkspaceMemoryDir } from "../paths.js";
 
 const LIST_SECTIONS = new Set(["procedure", "pitfalls", "verification"]);
 
@@ -97,7 +97,8 @@ export function normalizeSkillPatchContent(section, rawContent) {
 export class SkillStore {
   constructor(options = {}) {
     const agentRoot = options.agentRoot ?? AGENT_ROOT;
-    this.globalSkillsDir = options.globalSkillsDir ?? path.join(agentRoot, "pi-hermes-memory", "skills");
+    const memoryDir = options.memoryDir ?? resolveWorkspaceMemoryDir();
+    this.globalSkillsDir = options.globalSkillsDir ?? path.join(memoryDir, "skills");
     this.piGlobalSkillsDir = options.piGlobalSkillsDir ?? path.join(agentRoot, "skills");
     this.projectSkillsDir = options.projectSkillsDir ?? null;
     this.projectReadDirs = options.projectReadDirs ?? [];
@@ -106,8 +107,8 @@ export class SkillStore {
     this.createProjectWriteRootOnStart = true;
     this.repoWriteBoundary = null;
     this.repoWriteTrusted = true;
-    this.legacySkillsDir = options.legacySkillsDir ?? path.join(agentRoot, "memory", "skills");
-    this.migrationSentinelPath = options.migrationSentinelPath ?? path.join(agentRoot, "pi-hermes-memory", ".skills-migrated-to-extension-storage");
+    this.legacySkillsDir = options.legacySkillsDir ?? path.join(memoryDir, "legacy-skills");
+    this.migrationSentinelPath = options.migrationSentinelPath ?? path.join(memoryDir, ".skills-migrated-to-extension-storage");
   }
 
   getGlobalSkillsDir() { return this.globalSkillsDir; }

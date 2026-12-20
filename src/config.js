@@ -23,7 +23,7 @@ import {
   DEFAULT_FAILURE_INJECTION_MAX_ENTRIES,
   DEFAULT_SESSION_RETENTION_DAYS,
 } from "./constants.js";
-import { AGENT_ROOT, normalizeConfiguredMemoryDir, normalizeProjectsMemoryDir } from "./paths.js";
+import { AGENT_ROOT, normalizeConfiguredMemoryDir, normalizeProjectsMemoryDir, resolveWorkspaceMemoryDir } from "./paths.js";
 
 const MEMORY_OVERFLOW_STRATEGIES = ["auto-consolidate", "reject", "fifo-evict"];
 const SESSION_SEARCH_VARIANTS = ["legacy", "anchors"];
@@ -95,9 +95,13 @@ const DEFAULT_CONFIG = {
   userMessageCustomTypes: [],
 };
 
-export const DEFAULT_CONFIG_PATH = path.join(AGENT_ROOT, "hermes-memory-config.json");
+export function defaultConfigPath(cwd = process.cwd()) {
+  return path.join(resolveWorkspaceMemoryDir(cwd), "hermes-memory-config.json");
+}
 
-export function loadConfig(configPath = DEFAULT_CONFIG_PATH, agentRoot = AGENT_ROOT) {
+export const DEFAULT_CONFIG_PATH = defaultConfigPath();
+
+export function loadConfig(configPath = defaultConfigPath(), agentRoot = AGENT_ROOT) {
   try {
     if (fs.existsSync(configPath)) {
       const parsed = JSON.parse(fs.readFileSync(configPath, "utf-8"));

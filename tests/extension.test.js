@@ -60,7 +60,10 @@ describe("extension lifecycle", () => {
     const added = await tools.get("memory_add").execute("id1", { target: "memory", content: "workspace root database rule" }, undefined, undefined, ctx);
     assert.match(added.content[0].text, /"success":true/);
     assert.equal(fs.existsSync(path.join(ws, "memory", "memory.sqlite")), true);
+    assert.equal(fs.existsSync(path.join(ws, "memory", "MEMORY.md")), true);
+    assert.equal(fs.existsSync(path.join(ws, "memory", "skills")), true);
     assert.equal(fs.existsSync(path.join(agent, "sessions.db")), false);
+    assert.deepEqual(fs.readdirSync(agent), [], "extension must not write memory files under the Pi agent root");
 
     const search = await tools.get("memory_search").execute("id2", { query: "database rule" }, undefined, undefined, ctx);
     assert.match(search.content[0].text, /workspace root database rule/);
@@ -74,6 +77,9 @@ describe("extension lifecycle", () => {
 
     await emit("session_shutdown", { reason: "exit" }, ctx);
     assert.equal(fs.existsSync(path.join(ws, "memory", "memory.sqlite")), true);
+    assert.equal(fs.existsSync(path.join(ws, "memory", "STANDING.md")), true);
+    assert.equal(fs.existsSync(path.join(ws, "memory", "USER.md")), false);
+    assert.deepEqual(fs.readdirSync(agent), [], "extension must not write memory files under the Pi agent root");
     assert.ok(notifications.length > 0);
     if (previous === undefined) delete process.env.PI_CODING_AGENT_DIR;
     else process.env.PI_CODING_AGENT_DIR = previous;

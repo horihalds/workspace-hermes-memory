@@ -1,11 +1,11 @@
 /**
  * Project detection — project-scoped memory lives under
- * `<agentRoot>/<projectsMemoryDir>/<projectName>/`.
+ * `<workspaceRoot>/memory/<projectsMemoryDir>/<projectName>/`.
  */
 import * as fs from "node:fs";
 import * as path from "node:path";
 import * as os from "node:os";
-import { resolveProjectsRoot } from "./paths.js";
+import { resolveProjectsRoot, resolveWorkspaceMemoryDir } from "./paths.js";
 
 function findGitRepoRoot(dir) {
   let current = path.resolve(dir);
@@ -60,7 +60,8 @@ export function detectProject(projectsMemoryDir = "projects-memory", cwd, agentR
   const cwdName = path.basename(resolved);
   if (!cwdName || cwdName === "." || cwdName === "..") return { name: null, memoryDir: null };
 
-  const projectsRoot = resolveProjectsRoot(projectsMemoryDir, agentRoot);
+  const storageRoot = agentRoot ?? resolveWorkspaceMemoryDir(resolved);
+  const projectsRoot = resolveProjectsRoot(projectsMemoryDir, storageRoot);
   let name = cwdName;
   const repoRoot = findGitRepoRoot(resolved);
   if (repoRoot && repoRoot !== resolved && repoRoot !== resolvedHome) {

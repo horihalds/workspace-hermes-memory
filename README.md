@@ -6,38 +6,32 @@ memory, searches past sessions with SQLite FTS5, manages procedural skills, and
 runs the same learning loop (background review, correction capture, session
 flush, consolidation) — without Effect, `stream-json`, or `strip-ansi`.
 
-## Key difference: the database lives in the workspace
+## Key difference: all memory lives in the workspace
 
-The SQLite database is **always** stored under a `memory` subdirectory of the
-active workspace root:
+Every memory artifact is **always** stored under a `memory` subdirectory of
+the active workspace root:
 
 ```text
-<workspaceRoot>/memory/memory.sqlite
+<workspaceRoot>/memory/
+├── memory.sqlite             # SQLite FTS5 search mirror
+├── hermes-memory-config.json # optional per-workspace configuration
+├── MEMORY.md                 # global memory notes
+├── USER.md                   # user profile
+├── failures.md               # categorized failure/correction memories
+├── STANDING.md               # always-injected standing instructions
+├── skills/<slug>/SKILL.md    # global procedural skills
+└── projects-memory/<project>/
+    ├── MEMORY.md             # project-scoped memory
+    └── skills/<slug>/SKILL.md
 ```
 
 `workspaceRoot` is the nearest ancestor containing a `.git` entry (file or
 directory, so linked worktrees stay isolated) or the current working directory
-outside Git. The database is never created under `~/.pi/agent/` (or
-`$PI_CODING_AGENT_DIR`). A legacy `sessions.db` found in the old Pi extension
-directory (or at the old workspace-root location) is moved to
-`memory/memory.sqlite` on first use when the database does not already exist.
-
-Markdown memory files, configuration, standing instructions, and global skills
-stay under the Pi agent root (default `~/.pi/agent`), matching the reference
-project:
-
-```text
-~/.pi/agent/
-├── hermes-memory-config.json
-├── pi-hermes-memory/
-│   ├── MEMORY.md
-│   ├── USER.md
-│   ├── failures.md
-│   ├── STANDING.md
-│   └── skills/<slug>/SKILL.md
-├── projects-memory/<project>/MEMORY.md
-└── sessions/                 # Pi session JSONL source for indexing
-```
+outside Git. Nothing is written under `~/.pi/agent/` (or
+`$PI_CODING_AGENT_DIR`); the extension only reads Pi's session JSONL files
+from there for session indexing. A legacy `sessions.db` at the old
+workspace-root location is moved to `memory/memory.sqlite` on first use when
+the database does not already exist.
 
 ## Features
 
@@ -103,11 +97,13 @@ import {
   MemoryStore,
   loadConfig,
   resolveDatabasePath,
+  resolveWorkspaceMemoryDir,
   resolveWorkspaceRoot,
 } from "./src/index.js";
 
 const db = new DatabaseManager(process.cwd());
 // db.getDatabasePath() === "<workspaceRoot>/memory/memory.sqlite"
+// resolveWorkspaceMemoryDir() === "<workspaceRoot>/memory"
 ```
 
 Key modules are also exported from `package.json` (`./config`, `./paths`,
@@ -118,8 +114,8 @@ Key modules are also exported from `package.json` (`./config`, `./paths`,
 
 ## Configuration
 
-Configuration is read from `$PI_CODING_AGENT_DIR/hermes-memory-config.json` or
-`~/.pi/agent/hermes-memory-config.json`. It accepts the same keys and defaults
+Configuration is read from `<workspaceRoot>/memory/hermes-memory-config.json`.
+It accepts the same keys and defaults
 as the reference extension, including `memoryMode`, `memoryPolicyStyle`,
 `memoryCharLimit`, `userCharLimit`, `projectCharLimit`, `reviewEnabled`,
 `reviewTransport`, `correctionDetection`, `consolidationTimeoutMs`,
@@ -127,5 +123,6 @@ as the reference extension, including `memoryMode`, `memoryPolicyStyle`,
 `sessionIndexExclude`, `userMessageCustomTypes`, `standingInstructionsEnabled`,
 `skillsEnabled`, `projectSkillsLocation`, and model overrides.
 
-The database location is intentionally not configurable; it always resolves to
-the workspace root.
+Memory locations are intentionally not configurable; the database, Markdown
+files, skills, project memory, and configuration always resolve under the
+workspace `memory/` directory.
