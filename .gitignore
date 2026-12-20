@@ -1,7 +1,5 @@
 node_modules/
-memory/memory.sqlite-wal
-memory/memory.sqlite-shm
-memory/memory.sqlite.corrupt-*
+memory/
 sessions.db
 sessions.db-wal
 sessions.db-shm
