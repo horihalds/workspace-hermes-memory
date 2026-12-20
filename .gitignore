@@ -1,0 +1,8 @@
+node_modules/
+sessions.db
+sessions.db-wal
+sessions.db-shm
+sessions.db.corrupt-*
+.DS_Store
+reference/
+ghidra-projects/

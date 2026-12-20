@@ -1,0 +1,52 @@
+{
+  "name": "workspace-hermes-memory",
+  "version": "0.1.0",
+  "description": "Standalone reimplementation of pi-hermes-memory with zero runtime dependencies and a workspace-root SQLite database.",
+  "type": "module",
+  "main": "src/index.js",
+  "exports": {
+    ".": "./src/index.js",
+    "./config": "./src/config.js",
+    "./paths": "./src/paths.js",
+    "./store/memory-store": "./src/store/memory-store.js",
+    "./store/db": "./src/store/db.js",
+    "./store/sqlite-memory-store": "./src/store/sqlite-memory-store.js",
+    "./store/session-indexer": "./src/store/session-indexer.js",
+    "./store/session-search": "./src/store/session-search.js",
+    "./store/session-parser": "./src/store/session-parser.js",
+    "./store/skill-store": "./src/store/skill-store.js",
+    "./store/standing-instructions": "./src/store/standing-instructions.js",
+    "./store/content-scanner": "./src/store/content-scanner.js"
+  },
+  "files": ["src", "README.md", "LICENSE"],
+  "pi": {
+    "extensions": ["./src/index.js"]
+  },
+  "scripts": {
+    "test": "node --test tests/*.test.js",
+    "check": "node --check src/index.js && node --test tests/*.test.js"
+  },
+  "keywords": [
+    "pi-package",
+    "pi-extension",
+    "memory",
+    "persistent-memory",
+    "session-search",
+    "sqlite",
+    "fts5",
+    "skills"
+  ],
+  "license": "MIT",
+  "engines": {
+    "node": ">=22.19.0"
+  },
+  "optionalDependencies": {},
+  "peerDependencies": {
+    "@earendil-works/pi-coding-agent": ">=0.80.6",
+    "@earendil-works/pi-ai": ">=0.80.6"
+  },
+  "peerDependenciesMeta": {
+    "@earendil-works/pi-coding-agent": { "optional": true },
+    "@earendil-works/pi-ai": { "optional": true }
+  }
+}
