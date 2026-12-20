@@ -1,5 +1,4 @@
 node_modules/
-memory/memory.sqlite
 memory/memory.sqlite-wal
 memory/memory.sqlite-shm
 memory/memory.sqlite.corrupt-*
